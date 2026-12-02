@@ -1,3 +1,28 @@
+# 🚀 Switube v0.2.2 — Letras Sincronizadas en Tiempo Real, Clientes InnerTube Actualizados y Pulido UI
+
+Esta actualización **v0.2.2** integra letras sincronizadas en vivo dentro de *En reproducción*, actualiza los clientes InnerTube y el emparejamiento de cabeceras `googlevideo` tomando referencia de BitChord, refuerza la validación de descargas/actualizaciones y pule la interfaz de usuario.
+
+---
+
+## ✨ Novedades de la Versión 0.2.2
+
+### 🎤 Letras Sincronizadas en *En Reproducción* (`Switube.nro`)
+- **Vista integrada en el reproductor:** Al pulsar **Letras** en *En reproducción*, la columna izquierda conserva la **carátula, nombre de la canción y artista**, mientras la columna derecha oculta los controles para mostrar la letra (pulsa **Controles** o **`B`** para regresar).
+- **Sincronización en tiempo real estilo karaoke:**
+  - Obtiene letras sincronizadas de **YouTube Music** (`timedLyricsData` vía `ANDROID_MUSIC`) y utiliza **`LRCLIB`** (`/api/get` y `/api/search`) como respaldo automático para mostrar marcas `[mm:ss.xx]` en prácticamente cualquier pista, con texto plano como último recurso.
+  - Resalta la línea activa en vivo, atenúa las líneas anteriores, realiza auto-scroll suave y permite pulsar **`A`** (o tocar) cualquier verso sincronizado para saltar directamente a ese segundo.
+
+### 📡 Streaming InnerTube y Verificación de Descargas / Updates
+- **Emparejamiento estricto de headers `googlevideo` (`c=`):** Tanto el reproductor (`YtAudioPlayer`) como el gestor de descargas (`DownloadManager`) envían el `User-Agent` (y `Origin`/`Referer` en clientes web) exacto del cliente que generó la URL (`IOS`, `ANDROID_VR`, `ANDROID_MUSIC`, `WEB_REMIX`, `TVHTML5`, `VISIONOS`), evitando errores `403` y throttling.
+- **Clientes actualizados y fallback `IOS`:** Actualizados `WEB_REMIX` (`1.20260707.12.00`), `TVHTML5` (`7.20260707.07.00`), `ANDROID_VR` (`1.65.10`) y añadido fallback **`IOS` (`21.29.1`)** tras `VISIONOS`, seleccionando el formato de mayor bitrate (priorizando Opus sobre AAC).
+- **Validación de integridad:** `DownloadManager` verifica que el total de bytes descargados coincida con `contentLength` antes de guardar la pista offline, y el auto-actualizador (`update.cpp`) comprueba que el tamaño descargado coincida con el asset publicado en GitHub Releases antes de extraerlo.
+
+### 🎨 Pulido de Interfaz
+- **Botones duales En orden / Aleatorio sincronizados:** En *Listas/Álbumes*, *Biblioteca (Favoritos)* y *Descargas*, el color destacado y el icono **`▶ `** cambian dinámicamente al botón activo (**Aleatorio** o **En orden**) según el estado de reproducción.
+- **Ajustes (Cuenta de YouTube Music):** Corregida la superposición del subtítulo sobre el título de sección colocando la descripción debajo del encabezado, y eliminado el icono roto delante de *"Sincronizado con YouTube Music"*.
+
+---
+
 # 🚀 Switube v0.2.1 — Estabilidad en Segundo Plano y Reproducción Aleatoria / En Orden
 
 Esta actualización **v0.2.1** corrige la interrupción del servicio de audio tras reproducir varias canciones seguidas mientras juegas y añade soporte completo para alternar entre reproducción **En orden** y **Aleatoria (Shuffle)** tanto en la aplicación principal como en el overlay.

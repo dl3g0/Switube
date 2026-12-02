@@ -554,12 +554,13 @@ void downloadAsync(const Release& r,
   std::string url = r.url;
   std::string dest = pendingPath();
   bool isZip = r.isZip;
+  int64_t expectedSize = r.size;
   if (dest.empty() || url.empty()) {
     brls::sync([done]() { done(tr("update.nothing_to_dl")); });
     return;
   }
 
-  launchWorkerWithStack([url, dest, isZip, progress, done]() {
+  launchWorkerWithStack([url, dest, isZip, expectedSize, progress, done]() {
     auto last = std::make_shared<int>(-1);
     std::string err;
     std::string dlTarget = isZip ? "/config/Switube/update.zip" : dest;
@@ -571,12 +572,21 @@ void downloadAsync(const Release& r,
         brls::sync([progress, f]() { progress(f); });
       }
     });
+    if (ok && expectedSize > 0) {
+      struct stat st{};
+      if (stat(dlTarget.c_str(), &st) != 0 || static_cast<int64_t>(st.st_size) != expectedSize) {
+        ok = false;
+        err = "Downloaded size mismatch";
+        std::remove(dlTarget.c_str());
+      }
+    }
     if (ok && isZip) {
       ok = extractUpdateZip(dlTarget, dest, err);
       std::remove(dlTarget.c_str());
     }
     std::string e = ok ? "" : err;
     if (!ok) {
+      std::remove(dlTarget.c_str());
       nxlog::pushf("[update] download/extract failed: %s", err.c_str());
     }
     brls::sync([done, e]() { done(e); });

@@ -89,6 +89,11 @@ const std::unordered_map<std::string, std::pair<const char*, const char*>> kTran
     {"now_playing.ready", {"Listo para reproducir YouTube Music", "Ready to play YouTube Music"}},
     {"now_playing.context_from", {"Reproduciendo desde YouTube Music", "Playing from YouTube Music"}},
     {"now_playing.lyrics", {"Letras", "Lyrics"}},
+    {"now_playing.lyrics_loading", {"Cargando letra...", "Loading lyrics..."}},
+    {"now_playing.lyrics_empty", {"No hay letra disponible para esta canción.", "No lyrics available for this track."}},
+    {"now_playing.lyrics_synced_badge", {"Letra sincronizada", "Synced lyrics"}},
+    {"now_playing.lyrics_plain_badge", {"Letra (texto plano)", "Lyrics (plain text)"}},
+    {"now_playing.lyrics_close", {"Controles", "Controls"}},
     {"now_playing.device", {"Switch Audio (48 kHz)", "Switch Audio (48 kHz)"}},
     {"now_playing.queue", {"Cola", "Queue"}},
     {"now_playing.seek_back", {"Retroceder 10s", "Rewind 10s"}},
@@ -141,7 +146,7 @@ const std::unordered_map<std::string, std::pair<const char*, const char*>> kTran
     {"settings.language_desc", {"Selecciona el idioma preferido para la interfaz y recomendaciones", "Select preferred language for interface and recommendations"}},
     {"settings.lang_es", {"Español", "Spanish"}},
     {"settings.lang_en", {"English", "English"}},
-    {"settings.about_title", {"Switube v0.2.1", "Switube v0.2.1"}},
+    {"settings.about_title", {"Switube v0.2.2", "Switube v0.2.2"}},
     {"settings.about_desc", {
         "Cliente nativo de YouTube Music para Nintendo Switch.\n"
         "Soporte nativo para carruseles, búsquedas, perfiles de artista, descargas offline y audio Opus 48 kHz.\n"

@@ -19,6 +19,7 @@ extern "C" {
 #include "NXAudioSink.h"
 #include "NXConsoleLog.h"
 #include "thread_helper.hpp"
+#include "yt_music_client.hpp"
 
 namespace switube {
 
@@ -243,7 +244,11 @@ void YtAudioPlayer::stopWorker() {
   }
 }
 
-void YtAudioPlayer::play(const std::string& streamUrl, uint32_t durationMs, uint64_t contentLength) {
+void YtAudioPlayer::play(const std::string& streamUrl,
+                         uint32_t durationMs,
+                         uint64_t contentLength,
+                         const std::string& userAgent,
+                         const std::string& origin) {
   ensureWorkerStarted();
 
   uint64_t gen = 0;
@@ -274,9 +279,15 @@ void YtAudioPlayer::play(const std::string& streamUrl, uint32_t durationMs, uint
   nxlog::pushf("YtAudioPlayer: queueing playback (gen %llu, bytes: %llu)...",
                static_cast<unsigned long long>(gen), static_cast<unsigned long long>(contentLength));
 
+  std::string resolvedUa = userAgent;
+  std::string resolvedOrigin = origin;
+  if (resolvedUa.empty() && streamUrl.rfind("http", 0) == 0) {
+    resolveStreamHeadersForUrl(streamUrl, resolvedUa, resolvedOrigin);
+  }
+
   {
     std::lock_guard<std::mutex> lock(jobMutex_);
-    pendingJob_ = PlayJob{streamUrl, durationMs, contentLength, gen, newToken};
+    pendingJob_ = PlayJob{streamUrl, durationMs, contentLength, std::move(resolvedUa), std::move(resolvedOrigin), gen, newToken};
     hasPendingJob_ = true;
   }
   jobCv_.notify_one();
@@ -411,7 +422,12 @@ bool YtAudioPlayer::runDecodeSession(const PlayJob& job, std::vector<uint8_t>& p
   }
 
   // Descarga concurrente por bloques finitos (burst a velocidad máxima sin estrangulamiento de YouTube)
-  launchWorkerWithStack([reader, url, stopToken, contentLength]() {
+  std::string streamUa = job.userAgent;
+  std::string streamOrigin = job.origin;
+  if (streamUa.empty()) {
+    resolveStreamHeadersForUrl(url, streamUa, streamOrigin);
+  }
+  launchWorkerWithStack([reader, url, stopToken, contentLength, streamUa, streamOrigin]() {
     constexpr size_t CHUNK_SIZE = 512 * 1024; // 512 KiB por fragmento
     size_t offset = 0;
     int consecutiveFails = 0;
@@ -433,9 +449,16 @@ bool YtAudioPlayer::runDecodeSession(const PlayJob& job, std::vector<uint8_t>& p
       }
 
       std::string rangeHdr = "Range: bytes=" + std::to_string(offset) + "-" + std::to_string(endByte);
+      std::string uaHdr = "User-Agent: " + streamUa;
       struct curl_slist* headers = nullptr;
       headers = curl_slist_append(headers, rangeHdr.c_str());
-      headers = curl_slist_append(headers, "User-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 Version/26.0 Safari/605.1.15");
+      headers = curl_slist_append(headers, uaHdr.c_str());
+      if (!streamOrigin.empty()) {
+        std::string originHdr = "Origin: " + streamOrigin;
+        std::string refererHdr = "Referer: " + streamOrigin + "/";
+        headers = curl_slist_append(headers, originHdr.c_str());
+        headers = curl_slist_append(headers, refererHdr.c_str());
+      }
 
       curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
       curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);

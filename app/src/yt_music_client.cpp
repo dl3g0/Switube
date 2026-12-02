@@ -485,7 +485,7 @@ void YtMusicClient::ensureVisitorData() {
   char errorBuffer[CURL_ERROR_SIZE] = {0};
 
   struct curl_slist* headers = nullptr;
-  headers = curl_slist_append(headers, "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36");
+  headers = curl_slist_append(headers, "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36");
 
   curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, errorBuffer);
   curl_easy_setopt(curl, CURLOPT_URL, "https://www.youtube.com/sw.js_data");
@@ -549,7 +549,7 @@ std::string YtMusicClient::postInnerTube(const std::string& endpoint,
   std::string ua = userAgentOverride.empty()
       ? (isTvClient
              ? "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version"
-             : "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36")
+             : "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36")
       : userAgentOverride;
   std::string uaHdr = "User-Agent: " + ua;
   headers = curl_slist_append(headers, uaHdr.c_str());
@@ -652,133 +652,168 @@ std::string YtMusicClient::postInnerTube(const std::string& endpoint,
   return responseStr;
 }
 
+namespace {
+
+struct StreamClientProfile {
+  const char* name;
+  const char* version;
+  const char* userAgent;
+  const char* origin;
+};
+
+constexpr StreamClientProfile kClientProfiles[] = {
+    {"IOS", "21.29.1",
+     "com.google.ios.youtube/21.29.1 (iPhone16,2; U; CPU iOS 18_5 like Mac OS X;)",
+     ""},
+    {"ANDROID_VR", "1.65.10",
+     "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+     ""},
+    {"ANDROID_MUSIC", "8.39.42",
+     "com.google.android.apps.youtube.music/8.39.42 (Linux; U; Android 15; en_US; Pixel 9 Pro; Build/AP4A.250205.002) gzip",
+     ""},
+    {"ANDROID", "21.26.364",
+     "com.google.android.youtube/21.26.364 (Linux; U; Android 15; en_US; Pixel 9 Pro; Build/AP4A.250205.002; Cronet/132.0.6834.79) gzip",
+     ""},
+    {"WEB_REMIX", "1.20260707.12.00",
+     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36",
+     "https://music.youtube.com"},
+    {"WEB", "2.20260708.00.00",
+     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36",
+     "https://www.youtube.com"},
+    {"TVHTML5", "7.20260707.07.00",
+     "Mozilla/5.0(SMART-TV; Linux; Tizen 4.0.0.2) AppleWebkit/605.1.15 (KHTML, like Gecko) SamsungBrowser/9.2 TV Safari/605.1.15",
+     "https://www.youtube.com"},
+    {"VISIONOS", "1.02",
+     "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+     ""},
+};
+
+std::string extractUrlQueryParam(const std::string& url, const std::string& key) {
+  size_t qPos = url.find('?');
+  if (qPos == std::string::npos) return "";
+  std::string needle = key + "=";
+  size_t pos = qPos + 1;
+  while (pos < url.size()) {
+    size_t amp = url.find('&', pos);
+    size_t len = (amp == std::string::npos) ? (url.size() - pos) : (amp - pos);
+    if (len > needle.size() && url.compare(pos, needle.size(), needle) == 0) {
+      return url.substr(pos + needle.size(), len - needle.size());
+    }
+    if (amp == std::string::npos) break;
+    pos = amp + 1;
+  }
+  return "";
+}
+
+bool extractDirectAudioStream(const std::string& resp,
+                              AudioStreamUrl& outStream,
+                              const std::string& fallbackUa,
+                              const std::string& fallbackOrigin) {
+  if (resp.empty()) return false;
+  try {
+    auto j = json::parse(resp);
+    if (!j.contains("streamingData")) {
+      std::string status = j.value("playabilityStatus", json::object()).value("status", "UNKNOWN");
+      std::string reason = j.value("playabilityStatus", json::object()).value("reason", "");
+      nxlog::pushf("resolveAudioStream: no streamingData (status: %s, reason: %s)",
+                   status.c_str(), reason.c_str());
+      return false;
+    }
+
+    const auto& streamingData = j["streamingData"];
+    if (!streamingData.contains("adaptiveFormats") || !streamingData["adaptiveFormats"].is_array()) {
+      nxlog::push("resolveAudioStream: streamingData does not contain adaptiveFormats");
+      return false;
+    }
+
+    const auto& formats = streamingData["adaptiveFormats"];
+    const char* prefixes[] = {
+        "audio/webm; codecs=\"opus\"",
+        "audio/mp4; codecs=\"mp4a"
+    };
+
+    for (const char* prefix : prefixes) {
+      const json* bestFmt = nullptr;
+      int bestBitrate = -1;
+      for (const auto& fmt : formats) {
+        if (!fmt.contains("mimeType") || !fmt.contains("url")) continue;
+        std::string mime = fmt["mimeType"];
+        if (mime.find(prefix) == std::string::npos) continue;
+        int br = fmt.value("bitrate", 0);
+        if (!bestFmt || br > bestBitrate) {
+          bestFmt = &fmt;
+          bestBitrate = br;
+        }
+      }
+      if (bestFmt) {
+        const auto& fmt = *bestFmt;
+        outStream.url = fmt["url"];
+        outStream.mimeType = fmt["mimeType"];
+        outStream.codec = (outStream.mimeType.find("opus") != std::string::npos) ? "opus" : "aac";
+        outStream.bitrate = fmt.value("bitrate", outStream.codec == "opus" ? 160000 : 128000);
+        outStream.approxDurationMs = 0;
+        outStream.contentLength = 0;
+        if (fmt.contains("approxDurationMs")) {
+          try {
+            outStream.approxDurationMs = static_cast<uint32_t>(
+                std::stoul(fmt["approxDurationMs"].get<std::string>()));
+          } catch (...) {}
+        }
+        if (fmt.contains("contentLength")) {
+          try {
+            outStream.contentLength = std::stoull(fmt["contentLength"].get<std::string>());
+          } catch (...) {}
+        }
+        outStream.isDirect = true;
+        outStream.userAgent = fallbackUa;
+        outStream.origin = fallbackOrigin;
+        resolveStreamHeadersForUrl(outStream.url, outStream.userAgent, outStream.origin);
+        nxlog::pushf("resolveAudioStream SUCCESS (%s): bitrate=%d, bytes=%llu, client=%s",
+                     outStream.codec.c_str(), outStream.bitrate,
+                     static_cast<unsigned long long>(outStream.contentLength),
+                     extractUrlQueryParam(outStream.url, "c").c_str());
+        return true;
+      }
+    }
+  } catch (const std::exception& e) {
+    nxlog::pushf("resolveAudioStream parse error: %s", e.what());
+  }
+  return false;
+}
+
+} // namespace
+
+void resolveStreamHeadersForUrl(const std::string& url,
+                                std::string& outUserAgent,
+                                std::string& outOrigin) {
+  std::string clientTag = extractUrlQueryParam(url, "c");
+  for (const auto& prof : kClientProfiles) {
+    if (!clientTag.empty() && clientTag == prof.name) {
+      outUserAgent = prof.userAgent;
+      outOrigin = prof.origin;
+      return;
+    }
+  }
+  if (outUserAgent.empty()) {
+    outUserAgent = kClientProfiles[7].userAgent; // VISIONOS default
+    outOrigin = "";
+  }
+}
+
 bool YtMusicClient::resolveAudioStream(const std::string& videoId, AudioStreamUrl& outStream) {
   if (videoId.empty() || videoId.size() != 11) {
     nxlog::pushf("resolveAudioStream rejected: '%s' is not an 11-char videoId", videoId.c_str());
     return false;
   }
 
-  auto attemptResolve = [this, &videoId, &outStream]() -> bool {
-    ensureVisitorData();
-
-    json clientObj = {
-        {"clientName", "VISIONOS"},
-        {"clientVersion", "1.02"},
-        {"deviceMake", "Apple"},
-        {"deviceModel", "RealityDevice17,1"},
-        {"osName", "visionOS"},
-        {"osVersion", "26.5.23O471"},
-        {"hl", I18n::getInstance().getHl()}, {"gl", I18n::getInstance().getGl()}
-    };
-
+  auto tryClient = [this, &videoId, &outStream](const json& baseClient,
+                                                const char* ua) -> bool {
+    json clientObj = baseClient;
+    clientObj["hl"] = I18n::getInstance().getHl();
+    clientObj["gl"] = I18n::getInstance().getGl();
     if (!visitorData_.empty()) {
       clientObj["visitorData"] = visitorData_;
     }
-
-    json payload = {
-        {"context", {
-            {"client", clientObj}
-        }},
-        {"videoId", videoId},
-        {"contentCheckOk", true},
-        {"racyCheckOk", true}
-    };
-
-    std::string visionUa = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
-    std::string resp = postInnerTube("player", payload.dump(), "https://www.youtube.com", visionUa, false);
-    if (resp.empty()) return false;
-
-    try {
-      auto j = json::parse(resp);
-      if (!j.contains("streamingData")) {
-        std::string status = j.value("playabilityStatus", json::object()).value("status", "UNKNOWN");
-        std::string reason = j.value("playabilityStatus", json::object()).value("reason", "");
-        nxlog::pushf("resolveAudioStream: no streamingData (status: %s, reason: %s)", status.c_str(), reason.c_str());
-        return false;
-      }
-
-      const auto& streamingData = j["streamingData"];
-      if (!streamingData.contains("adaptiveFormats")) {
-        nxlog::push("resolveAudioStream: streamingData does not contain adaptiveFormats");
-        return false;
-      }
-
-      const auto& formats = streamingData["adaptiveFormats"];
-
-      // Prioridad 1: Opus (itag 251)
-      for (const auto& fmt : formats) {
-        if (fmt.contains("mimeType") && fmt.contains("url")) {
-          std::string mime = fmt["mimeType"];
-          if (mime.find("audio/webm; codecs=\"opus\"") != std::string::npos) {
-            outStream.url = fmt["url"];
-            outStream.mimeType = mime;
-            outStream.codec = "opus";
-            outStream.bitrate = fmt.value("bitrate", 160000);
-            if (fmt.contains("approxDurationMs")) {
-              std::string durStr = fmt["approxDurationMs"];
-              outStream.approxDurationMs = static_cast<uint32_t>(std::stoul(durStr));
-            }
-            if (fmt.contains("contentLength")) {
-              try {
-                outStream.contentLength = std::stoull(fmt["contentLength"].get<std::string>());
-              } catch (...) {}
-            }
-            outStream.isDirect = true;
-            nxlog::pushf("resolveAudioStream SUCCESS: direct Opus URL found (bitrate: %d, bytes: %llu)",
-                         outStream.bitrate, static_cast<unsigned long long>(outStream.contentLength));
-            return true;
-          }
-        }
-      }
-
-      // Prioridad 2: AAC (itag 140 - mp4a)
-      for (const auto& fmt : formats) {
-        if (fmt.contains("mimeType") && fmt.contains("url")) {
-          std::string mime = fmt["mimeType"];
-          if (mime.find("audio/mp4; codecs=\"mp4a") != std::string::npos) {
-            outStream.url = fmt["url"];
-            outStream.mimeType = mime;
-            outStream.codec = "aac";
-            outStream.bitrate = fmt.value("bitrate", 128000);
-            if (fmt.contains("approxDurationMs")) {
-              std::string durStr = fmt["approxDurationMs"];
-              outStream.approxDurationMs = static_cast<uint32_t>(std::stoul(durStr));
-            }
-            if (fmt.contains("contentLength")) {
-              try {
-                outStream.contentLength = std::stoull(fmt["contentLength"].get<std::string>());
-              } catch (...) {}
-            }
-            outStream.isDirect = true;
-            nxlog::pushf("resolveAudioStream SUCCESS: direct AAC URL found (bitrate: %d, bytes: %llu)",
-                         outStream.bitrate, static_cast<unsigned long long>(outStream.contentLength));
-            return true;
-          }
-        }
-      }
-    } catch (const std::exception& e) {
-      nxlog::pushf("resolveAudioStream parse error: %s", e.what());
-      return false;
-    }
-
-    return false;
-  };
-
-  nxlog::pushf("resolveAudioStream: requesting stream for videoId '%s' (VisionOS)...", videoId.c_str());
-  if (attemptResolve()) return true;
-
-  // Si VisionOS falló, probar con cliente ANDROID_VR
-  auto attemptAndroidVr = [this, &videoId, &outStream]() -> bool {
-    json clientObj = {
-        {"clientName", "ANDROID_VR"},
-        {"clientVersion", "1.61.48"},
-        {"deviceMake", "Oculus"},
-        {"deviceModel", "Quest 3"},
-        {"osName", "Android"},
-        {"osVersion", "12"},
-        {"hl", I18n::getInstance().getHl()}, {"gl", I18n::getInstance().getGl()}
-    };
-    if (!visitorData_.empty()) clientObj["visitorData"] = visitorData_;
 
     json payload = {
         {"context", {{"client", clientObj}}},
@@ -786,47 +821,60 @@ bool YtMusicClient::resolveAudioStream(const std::string& videoId, AudioStreamUr
         {"contentCheckOk", true},
         {"racyCheckOk", true}
     };
-    std::string vrUa = "Mozilla/5.0 (Linux; Android 12; Quest 3) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36";
-    std::string resp = postInnerTube("player", payload.dump(), "https://www.youtube.com", vrUa, false);
-    if (resp.empty()) return false;
 
-    try {
-      auto j = json::parse(resp);
-      if (!j.contains("streamingData")) return false;
-      const auto& formats = j["streamingData"]["adaptiveFormats"];
-      for (const auto& fmt : formats) {
-        if (fmt.contains("mimeType") && fmt.contains("url")) {
-          std::string mime = fmt["mimeType"];
-          if (mime.find("audio/webm; codecs=\"opus\"") != std::string::npos ||
-              mime.find("audio/mp4; codecs=\"mp4a") != std::string::npos) {
-            outStream.url = fmt["url"];
-            outStream.mimeType = mime;
-            outStream.codec = (mime.find("opus") != std::string::npos) ? "opus" : "aac";
-            outStream.bitrate = fmt.value("bitrate", 128000);
-            if (fmt.contains("approxDurationMs")) {
-              outStream.approxDurationMs = static_cast<uint32_t>(std::stoul(fmt["approxDurationMs"].get<std::string>()));
-            }
-            if (fmt.contains("contentLength")) {
-              try { outStream.contentLength = std::stoull(fmt["contentLength"].get<std::string>()); } catch (...) {}
-            }
-            outStream.isDirect = true;
-            nxlog::pushf("resolveAudioStream SUCCESS: ANDROID_VR fallback stream found (bitrate: %d)", outStream.bitrate);
-            return true;
-          }
-        }
-      }
-    } catch (...) {}
-    return false;
+    std::string resp = postInnerTube("player", payload.dump(), "https://www.youtube.com", ua, false);
+    return extractDirectAudioStream(resp, outStream, ua, "");
   };
 
-  nxlog::push("resolveAudioStream: trying ANDROID_VR fallback...");
-  if (attemptAndroidVr()) return true;
+  auto tryVisionOs = [&]() -> bool {
+    return tryClient({
+        {"clientName", "VISIONOS"},
+        {"clientVersion", "1.02"},
+        {"deviceMake", "Apple"},
+        {"deviceModel", "RealityDevice17,1"},
+        {"osName", "visionOS"},
+        {"osVersion", "26.5.23O471"}
+    }, kClientProfiles[7].userAgent);
+  };
 
-  // Intento de recuperación final: renovar visitorData y reintentar VisionOS
+  auto tryIos = [&]() -> bool {
+    return tryClient({
+        {"clientName", "IOS"},
+        {"clientVersion", "21.29.1"},
+        {"deviceMake", "Apple"},
+        {"deviceModel", "iPhone16,2"},
+        {"osName", "iPhone"},
+        {"osVersion", "18.5.22F76"}
+    }, kClientProfiles[0].userAgent);
+  };
+
+  auto tryAndroidVr = [&]() -> bool {
+    return tryClient({
+        {"clientName", "ANDROID_VR"},
+        {"clientVersion", "1.65.10"},
+        {"deviceMake", "Oculus"},
+        {"deviceModel", "Quest 3"},
+        {"osName", "Android"},
+        {"osVersion", "12L"}
+    }, kClientProfiles[1].userAgent);
+  };
+
+  ensureVisitorData();
+  nxlog::pushf("resolveAudioStream: requesting stream for videoId '%s' (VisionOS)...", videoId.c_str());
+  if (tryVisionOs()) return true;
+
+  nxlog::push("resolveAudioStream: trying IOS (21.29.1) fallback...");
+  if (tryIos()) return true;
+
+  nxlog::push("resolveAudioStream: trying ANDROID_VR (1.65.10) fallback...");
+  if (tryAndroidVr()) return true;
+
+  // Intento de recuperación final: renovar visitorData y reintentar VisionOS / IOS
   nxlog::push("resolveAudioStream: initial attempts failed, refreshing visitorData and retrying...");
   visitorData_.clear();
   ensureVisitorData();
-  return attemptResolve();
+  if (tryVisionOs()) return true;
+  return tryIos();
 }
 
 bool YtMusicClient::getPlaylistTracks(const std::string& browseId,
@@ -844,7 +892,7 @@ bool YtMusicClient::getPlaylistTracks(const std::string& browseId,
   if (!isPersonalList && !isTvCont) {
     json clientObj = {
         {"clientName", "WEB_REMIX"},
-        {"clientVersion", "1.20240101.01.00"},
+        {"clientVersion", "1.20260707.12.00"},
         {"hl", I18n::getInstance().getHl()},
         {"gl", I18n::getInstance().getGl()}
     };
@@ -1016,7 +1064,7 @@ bool YtMusicClient::getPlaylistTracks(const std::string& browseId,
         {"context", {
             {"client", {
                 {"clientName", "TVHTML5"},
-                {"clientVersion", "7.20250101.00.00"},
+                {"clientVersion", "7.20260707.07.00"},
                 {"hl", I18n::getInstance().getHl()},
                 {"gl", I18n::getInstance().getGl()}
             }}
@@ -1082,7 +1130,7 @@ bool YtMusicClient::getArtistPage(const std::string& artistBrowseId, YtArtistPag
       {"context", {
           {"client", {
               {"clientName", "WEB_REMIX"},
-              {"clientVersion", "1.20240101.01.00"},
+              {"clientVersion", "1.20260707.12.00"},
               {"hl", I18n::getInstance().getHl()}, {"gl", I18n::getInstance().getGl()}
           }}
       }},
@@ -1337,7 +1385,7 @@ bool YtMusicClient::searchTracks(const std::string& query,
       {"context", {
           {"client", {
               {"clientName", "WEB_REMIX"},
-              {"clientVersion", "1.20240101.01.00"},
+              {"clientVersion", "1.20260707.12.00"},
               {"hl", I18n::getInstance().getHl()}, {"gl", I18n::getInstance().getGl()}
           }}
       }}
@@ -1752,7 +1800,7 @@ bool YtMusicClient::getHomeFeed(std::vector<YtShelf>& outShelves,
     if (ctok.empty()) {
       json clientObj = {
           {"clientName", "WEB_REMIX"},
-          {"clientVersion", "1.20240101.01.00"},
+          {"clientVersion", "1.20260707.12.00"},
           {"hl", I18n::getInstance().getHl()},
           {"gl", I18n::getInstance().getGl()}
       };
@@ -1788,7 +1836,7 @@ bool YtMusicClient::getHomeFeed(std::vector<YtShelf>& outShelves,
     for (int page = 0; page < maxContinuations && !ctok.empty(); ++page) {
       json contClient = {
           {"clientName", "WEB_REMIX"},
-          {"clientVersion", "1.20240101.01.00"},
+          {"clientVersion", "1.20260707.12.00"},
           {"hl", I18n::getInstance().getHl()},
           {"gl", I18n::getInstance().getGl()}
       };
@@ -1842,7 +1890,7 @@ bool YtMusicClient::getHomeFeed(std::vector<YtShelf>& outShelves,
         {"context", {
             {"client", {
                 {"clientName", "TVHTML5"},
-                {"clientVersion", "7.20250101.00.00"},
+                {"clientVersion", "7.20260707.07.00"},
                 {"hl", I18n::getInstance().getHl()},
                 {"gl", I18n::getInstance().getGl()}
             }}
@@ -2173,7 +2221,7 @@ bool YtMusicClient::fetchAccountProfile() {
       {"context", {
           {"client", {
               {"clientName", "TVHTML5"},
-              {"clientVersion", "7.20250101.00.00"},
+              {"clientVersion", "7.20260707.07.00"},
               {"hl", I18n::getInstance().getHl()},
               {"gl", I18n::getInstance().getGl()}
           }}
@@ -2215,7 +2263,7 @@ bool YtMusicClient::getLibraryPlaylists(std::vector<YtTrack>& outPlaylists,
         {"context", {
             {"client", {
                 {"clientName", "TVHTML5"},
-                {"clientVersion", "7.20250101.00.00"},
+                {"clientVersion", "7.20260707.07.00"},
                 {"hl", I18n::getInstance().getHl()},
                 {"gl", I18n::getInstance().getGl()}
             }}
@@ -2292,7 +2340,7 @@ bool YtMusicClient::rateTrack(const std::string& videoId, bool like) {
       {"context", {
           {"client", {
               {"clientName", "TVHTML5"},
-              {"clientVersion", "7.20250101.00.00"},
+              {"clientVersion", "7.20260707.07.00"},
               {"hl", I18n::getInstance().getHl()},
               {"gl", I18n::getInstance().getGl()}
           }}
@@ -2305,6 +2353,480 @@ bool YtMusicClient::rateTrack(const std::string& videoId, bool like) {
   std::string endpoint = like ? "like/like" : "like/removelike";
   std::string resp = postInnerTube(endpoint, payload.dump());
   return !resp.empty();
+}
+
+bool YtMusicClient::getTrackLyrics(const std::string& videoId,
+                                   const std::string& title,
+                                   const std::string& artist,
+                                   uint32_t durationMs,
+                                   std::vector<YtLyricLine>& outLines,
+                                   bool& outTimed) {
+  outLines.clear();
+  outTimed = false;
+  if (videoId.size() != 11) return false;
+
+  ensureVisitorData();
+
+  auto makeClient = [this](const char* name, const char* version) {
+    json c = {
+        {"clientName", name},
+        {"clientVersion", version},
+        {"hl", I18n::getInstance().getHl()},
+        {"gl", I18n::getInstance().getGl()}
+    };
+    if (!visitorData_.empty()) c["visitorData"] = visitorData_;
+    return c;
+  };
+
+  auto trimStr = [](const std::string& s) -> std::string {
+    size_t f = s.find_first_not_of(" \t\r\n");
+    if (f == std::string::npos) return "";
+    size_t l = s.find_last_not_of(" \t\r\n");
+    return s.substr(f, l - f + 1);
+  };
+
+  auto cleanForLyricsSearch = [&](std::string s) -> std::string {
+    // Remover sufijos comunes en YouTube Music: "(Official Video)", "[Lyrics]", "(feat. ...)", " | ..."
+    auto stripDelimited = [](std::string& str, char openCh, char closeCh) {
+      size_t pos = 0;
+      while ((pos = str.find(openCh, pos)) != std::string::npos) {
+        size_t end = str.find(closeCh, pos + 1);
+        if (end == std::string::npos) break;
+        std::string inner = str.substr(pos + 1, end - pos - 1);
+        std::string low = inner;
+        std::transform(low.begin(), low.end(), low.begin(), ::tolower);
+        if (low.find("official") != std::string::npos ||
+            low.find("video") != std::string::npos ||
+            low.find("audio") != std::string::npos ||
+            low.find("lyric") != std::string::npos ||
+            low.find("letra") != std::string::npos ||
+            low.find("visualizer") != std::string::npos ||
+            low.find("hd") != std::string::npos ||
+            low.find("4k") != std::string::npos ||
+            low.find("feat") != std::string::npos ||
+            low.find("ft.") != std::string::npos ||
+            low.find("prod") != std::string::npos) {
+          str.erase(pos, end - pos + 1);
+        } else {
+          pos = end + 1;
+        }
+      }
+    };
+    stripDelimited(s, '(', ')');
+    stripDelimited(s, '[', ']');
+    size_t pipePos = s.find('|');
+    if (pipePos != std::string::npos) s.erase(pipePos);
+    size_t featPos = std::string::npos;
+    {
+      std::string low = s;
+      std::transform(low.begin(), low.end(), low.begin(), ::tolower);
+      featPos = low.find(" feat.");
+      if (featPos == std::string::npos) featPos = low.find(" ft.");
+      if (featPos != std::string::npos) s.erase(featPos);
+    }
+    size_t commaPos = s.find(',');
+    if (commaPos != std::string::npos) {
+      // Para artista "Artist1, Artist2", usar el principal en búsqueda exacta/fuzzy
+    }
+    return trimStr(s);
+  };
+
+  auto cleanArtistForSearch = [&](std::string a) -> std::string {
+    std::string s = cleanForLyricsSearch(std::move(a));
+    size_t sep = s.find(',');
+    if (sep == std::string::npos) sep = s.find('&');
+    if (sep == std::string::npos) sep = s.find(" • ");
+    if (sep != std::string::npos && sep > 0) {
+      s = s.substr(0, sep);
+    }
+    std::string low = s;
+    std::transform(low.begin(), low.end(), low.begin(), ::tolower);
+    size_t topicPos = low.find(" - topic");
+    if (topicPos != std::string::npos) s.erase(topicPos);
+    return trimStr(s);
+  };
+
+  auto parseLrcText = [&](const std::string& lrc, std::vector<YtLyricLine>& dst) -> bool {
+    dst.clear();
+    std::istringstream iss(lrc);
+    std::string line;
+    while (std::getline(iss, line)) {
+      if (!line.empty() && line.back() == '\r') line.pop_back();
+      std::vector<uint64_t> stamps;
+      size_t pos = 0;
+      while (pos < line.size() && line[pos] == '[') {
+        size_t close = line.find(']', pos + 1);
+        if (close == std::string::npos) break;
+        std::string tag = line.substr(pos + 1, close - pos - 1);
+        size_t colon = tag.find(':');
+        if (colon == std::string::npos) break;
+        bool validTime = true;
+        for (size_t k = 0; k < colon; ++k) {
+          if (!std::isdigit(static_cast<unsigned char>(tag[k]))) { validTime = false; break; }
+        }
+        if (!validTime || colon == 0) break;
+        try {
+          uint64_t mins = std::stoull(tag.substr(0, colon));
+          std::string secPart = tag.substr(colon + 1);
+          size_t dot = secPart.find('.');
+          uint64_t secs = 0;
+          uint64_t ms = 0;
+          if (dot != std::string::npos) {
+            secs = std::stoull(secPart.substr(0, dot));
+            std::string frac = secPart.substr(dot + 1);
+            if (frac.size() == 1) ms = std::stoull(frac) * 100;
+            else if (frac.size() == 2) ms = std::stoull(frac) * 10;
+            else if (frac.size() >= 3) ms = std::stoull(frac.substr(0, 3));
+          } else {
+            secs = std::stoull(secPart);
+          }
+          stamps.push_back((mins * 60 + secs) * 1000 + ms);
+        } catch (...) {
+          break;
+        }
+        pos = close + 1;
+        while (pos < line.size() && line[pos] == ' ') pos++;
+      }
+      if (stamps.empty()) continue;
+      std::string lyric = trimStr(line.substr(pos));
+      if (lyric.empty()) continue;
+      for (uint64_t tMs : stamps) {
+        dst.push_back(YtLyricLine{tMs, 0, lyric});
+      }
+    }
+    if (dst.empty()) return false;
+    std::sort(dst.begin(), dst.end(),
+              [](const YtLyricLine& a, const YtLyricLine& b) { return a.timeMs < b.timeMs; });
+    for (size_t i = 0; i + 1 < dst.size(); ++i) {
+      dst[i].endMs = dst[i + 1].timeMs;
+    }
+    return true;
+  };
+
+  auto httpGetSimple = [](const std::string& url, std::string& outBody) -> bool {
+    outBody.clear();
+    CURL* curl = curl_easy_init();
+    if (!curl) return false;
+    struct curl_slist* headers = nullptr;
+    headers = curl_slist_append(headers, "User-Agent: Switube/0.2.2 (https://github.com/dl3g0/Switube)");
+    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+    curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
+    curl_easy_setopt(curl, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
+    curl_easy_setopt(curl, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 5000L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 8000L);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, CurlWriteCallback);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &outBody);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+    attachShutdownAbort(curl);
+    CURLcode res = curl_easy_perform(curl);
+    long code = 0;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
+    curl_slist_free_all(headers);
+    curl_easy_cleanup(curl);
+    return (res == CURLE_OK && code >= 200 && code < 300 && !outBody.empty());
+  };
+
+  auto urlEncode = [](const std::string& s) -> std::string {
+    CURL* c = curl_easy_init();
+    if (!c) return "";
+    char* esc = curl_easy_escape(c, s.c_str(), static_cast<int>(s.size()));
+    std::string out = esc ? esc : "";
+    if (esc) curl_free(esc);
+    curl_easy_cleanup(c);
+    return out;
+  };
+
+  auto fetchLrcLibSynced = [&](std::vector<YtLyricLine>& dst, std::string& plainFallback) -> bool {
+    std::string qTitle = cleanForLyricsSearch(title);
+    std::string qArtist = cleanArtistForSearch(artist);
+    if (qTitle.empty()) return false;
+
+    std::string encTitle = urlEncode(qTitle);
+    std::string encArtist = urlEncode(qArtist);
+    double targetSec = durationMs > 0 ? (durationMs / 1000.0) : 0.0;
+
+    // 1) Exact match /api/get
+    if (!encArtist.empty()) {
+      std::string getUrl = "https://lrclib.net/api/get?track_name=" + encTitle + "&artist_name=" + encArtist;
+      if (durationMs > 0) {
+        getUrl += "&duration=" + std::to_string(durationMs / 1000);
+      }
+      std::string body;
+      if (httpGetSimple(getUrl, body)) {
+        try {
+          auto j = json::parse(body);
+          if (j.contains("syncedLyrics") && j["syncedLyrics"].is_string()) {
+            std::string synced = j["syncedLyrics"].get<std::string>();
+            if (!synced.empty() && parseLrcText(synced, dst)) {
+              nxlog::pushf("getTrackLyrics: LRCLIB exact hit (%zu synced lines)", dst.size());
+              return true;
+            }
+          }
+          if (plainFallback.empty() && j.contains("plainLyrics") && j["plainLyrics"].is_string()) {
+            plainFallback = j["plainLyrics"].get<std::string>();
+          }
+        } catch (...) {}
+      }
+    }
+
+    // 2) Fuzzy search /api/search picking hit closest to track duration
+    std::string searchUrl = "https://lrclib.net/api/search?track_name=" + encTitle;
+    if (!encArtist.empty()) searchUrl += "&artist_name=" + encArtist;
+    std::string sBody;
+    if (httpGetSimple(searchUrl, sBody)) {
+      try {
+        auto arr = json::parse(sBody);
+        if (arr.is_array()) {
+          std::string bestSynced;
+          double bestDiff = 1e9;
+          for (const auto& item : arr) {
+            if (!item.is_object()) continue;
+            if (item.contains("syncedLyrics") && item["syncedLyrics"].is_string()) {
+              std::string sl = item["syncedLyrics"].get<std::string>();
+              if (trimStr(sl).empty()) continue;
+              double dur = item.value("duration", 0.0);
+              double diff = (targetSec > 0.0 && dur > 0.0) ? std::abs(dur - targetSec) : 0.0;
+              if (bestSynced.empty() || diff < bestDiff) {
+                bestSynced = std::move(sl);
+                bestDiff = diff;
+              }
+            } else if (plainFallback.empty() && item.contains("plainLyrics") && item["plainLyrics"].is_string()) {
+              plainFallback = item["plainLyrics"].get<std::string>();
+            }
+          }
+          if (!bestSynced.empty() && parseLrcText(bestSynced, dst)) {
+            nxlog::pushf("getTrackLyrics: LRCLIB search hit (%zu synced lines)", dst.size());
+            return true;
+          }
+        }
+      } catch (...) {}
+    }
+    return false;
+  };
+
+  // 1. Consultar /youtubei/v1/next como WEB_REMIX para localizar la pestaña de Letras
+  std::string lyricsBrowseId;
+  std::string lyricsParams;
+  json nextPayload = {
+      {"context", {{"client", makeClient("WEB_REMIX", "1.20260707.12.00")}}},
+      {"videoId", videoId}
+  };
+  std::string nextResp = postInnerTube("next", nextPayload.dump(), "https://music.youtube.com",
+                                       kClientProfiles[4].userAgent, true);
+  if (!nextResp.empty()) {
+    try {
+      auto nj = json::parse(nextResp);
+      std::string fallbackBrowseId;
+      std::string fallbackParams;
+      int tabWithBrowseCount = 0;
+
+      std::function<void(const json&, int)> findLyricsTab = [&](const json& node, int depth) {
+        if (depth > 20 || !lyricsBrowseId.empty()) return;
+        if (node.is_object()) {
+          if (node.contains("tabRenderer") && node["tabRenderer"].is_object()) {
+            const auto& tab = node["tabRenderer"];
+            std::string bid;
+            std::string params;
+            if (tab.contains("endpoint") && tab["endpoint"].is_object() &&
+                tab["endpoint"].contains("browseEndpoint") && tab["endpoint"]["browseEndpoint"].is_object()) {
+              const auto& be = tab["endpoint"]["browseEndpoint"];
+              bid = be.value("browseId", "");
+              params = be.value("params", "");
+            }
+            if (!bid.empty()) {
+              tabWithBrowseCount++;
+              std::string tabTitle = tab.value("title", "");
+              std::string titleLower = tabTitle;
+              std::transform(titleLower.begin(), titleLower.end(), titleLower.begin(), ::tolower);
+              if (titleLower == "lyrics" || titleLower == "letras" || bid.rfind("MPLYt", 0) == 0) {
+                lyricsBrowseId = bid;
+                lyricsParams = params;
+                return;
+              }
+              if (tabWithBrowseCount == 2 && fallbackBrowseId.empty()) {
+                fallbackBrowseId = bid;
+                fallbackParams = params;
+              }
+            }
+          }
+          for (auto it = node.begin(); it != node.end(); ++it) {
+            if (it.key() == "trackingParams") continue;
+            findLyricsTab(it.value(), depth + 1);
+          }
+        } else if (node.is_array()) {
+          for (const auto& elem : node) {
+            findLyricsTab(elem, depth + 1);
+          }
+        }
+      };
+      findLyricsTab(nj, 0);
+      if (lyricsBrowseId.empty()) {
+        lyricsBrowseId = fallbackBrowseId;
+        lyricsParams = fallbackParams;
+      }
+    } catch (const std::exception& e) {
+      nxlog::pushf("getTrackLyrics next parse error: %s", e.what());
+    }
+  }
+
+  auto parseTimedLyrics = [&](const json& root) -> bool {
+    const json* timedArr = nullptr;
+    std::function<void(const json&, int)> findArr = [&](const json& node, int depth) {
+      if (depth > 24 || timedArr) return;
+      if (node.is_object()) {
+        if (node.contains("timedLyricsData") && node["timedLyricsData"].is_array()) {
+          timedArr = &node["timedLyricsData"];
+          return;
+        }
+        for (auto it = node.begin(); it != node.end(); ++it) {
+          if (it.key() == "trackingParams") continue;
+          findArr(it.value(), depth + 1);
+        }
+      } else if (node.is_array()) {
+        for (const auto& elem : node) findArr(elem, depth + 1);
+      }
+    };
+    findArr(root, 0);
+    if (!timedArr) return false;
+
+    for (const auto& el : *timedArr) {
+      if (!el.is_object()) continue;
+      std::string text = trimStr(el.value("lyricLine", ""));
+      if (text.empty() || !el.contains("cueRange") || !el["cueRange"].is_object()) continue;
+      const auto& cue = el["cueRange"];
+      uint64_t startMs = 0;
+      uint64_t endMs = 0;
+      try {
+        if (cue.contains("startTimeMilliseconds")) {
+          const auto& sv = cue["startTimeMilliseconds"];
+          startMs = sv.is_string() ? std::stoull(sv.get<std::string>()) : sv.get<uint64_t>();
+        } else {
+          continue;
+        }
+        if (cue.contains("endTimeMilliseconds")) {
+          const auto& ev = cue["endTimeMilliseconds"];
+          endMs = ev.is_string() ? std::stoull(ev.get<std::string>()) : ev.get<uint64_t>();
+        }
+      } catch (...) {
+        continue;
+      }
+      outLines.push_back(YtLyricLine{startMs, endMs, std::move(text)});
+    }
+    if (outLines.empty()) return false;
+    std::sort(outLines.begin(), outLines.end(),
+              [](const YtLyricLine& a, const YtLyricLine& b) { return a.timeMs < b.timeMs; });
+    outTimed = true;
+    return true;
+  };
+
+  std::vector<YtLyricLine> plainFallbackLines;
+  auto pushPlainTextLines = [&](const std::string& fullText) {
+    if (!plainFallbackLines.empty() || fullText.empty()) return;
+    std::istringstream iss(fullText);
+    std::string line;
+    while (std::getline(iss, line)) {
+      plainFallbackLines.push_back(YtLyricLine{0, 0, trimStr(line)});
+    }
+    while (!plainFallbackLines.empty() && plainFallbackLines.front().text.empty()) {
+      plainFallbackLines.erase(plainFallbackLines.begin());
+    }
+    while (!plainFallbackLines.empty() && plainFallbackLines.back().text.empty()) {
+      plainFallbackLines.pop_back();
+    }
+  };
+
+  auto extractPlainLyrics = [&](const json& root) {
+    std::string fullText;
+    std::function<void(const json&, int)> findShelf = [&](const json& node, int depth) {
+      if (depth > 24 || !fullText.empty()) return;
+      if (node.is_object()) {
+        if (node.contains("musicDescriptionShelfRenderer") &&
+            node["musicDescriptionShelfRenderer"].is_object()) {
+          const auto& shelf = node["musicDescriptionShelfRenderer"];
+          if (shelf.contains("description")) {
+            fullText = extractTextNode(shelf["description"]);
+            return;
+          }
+        }
+        for (auto it = node.begin(); it != node.end(); ++it) {
+          if (it.key() == "trackingParams") continue;
+          findShelf(it.value(), depth + 1);
+        }
+      } else if (node.is_array()) {
+        for (const auto& elem : node) findShelf(elem, depth + 1);
+      }
+    };
+    findShelf(root, 0);
+    pushPlainTextLines(fullText);
+  };
+
+  // 2. Intentar timedLyricsData oficial de YouTube Music (ANDROID_MUSIC)
+  if (!lyricsBrowseId.empty()) {
+    json mobileClient = makeClient("ANDROID_MUSIC", "8.39.42");
+    mobileClient["deviceMake"] = "Google";
+    mobileClient["deviceModel"] = "Pixel 9 Pro";
+    mobileClient["osName"] = "Android";
+    mobileClient["osVersion"] = "15";
+
+    json mobilePayload = {
+        {"context", {{"client", mobileClient}}},
+        {"browseId", lyricsBrowseId}
+    };
+    if (!lyricsParams.empty()) mobilePayload["params"] = lyricsParams;
+
+    std::string mobileResp = postInnerTube("browse", mobilePayload.dump(),
+                                           "https://music.youtube.com",
+                                           kClientProfiles[2].userAgent, false);
+    if (!mobileResp.empty()) {
+      try {
+        auto mj = json::parse(mobileResp);
+        if (parseTimedLyrics(mj)) {
+          nxlog::pushf("getTrackLyrics: loaded %zu YTM TIMED lines for '%s'", outLines.size(), videoId.c_str());
+          return true;
+        }
+        extractPlainLyrics(mj);
+      } catch (...) {}
+    }
+  }
+
+  // 3. Si YTM no entregó tiempos, buscar LRC sincronizado en LRCLIB (igual que BitChord)
+  std::string lrcPlain;
+  if (fetchLrcLibSynced(outLines, lrcPlain)) {
+    outTimed = true;
+    return true;
+  }
+
+  // 4. Fallback a texto plano (YTM WEB_REMIX / mobile / LRCLIB)
+  if (plainFallbackLines.empty() && !lyricsBrowseId.empty()) {
+    json webPayload = {
+        {"context", {{"client", makeClient("WEB_REMIX", "1.20260707.12.00")}}},
+        {"browseId", lyricsBrowseId}
+    };
+    if (!lyricsParams.empty()) webPayload["params"] = lyricsParams;
+    std::string webResp = postInnerTube("browse", webPayload.dump(),
+                                        "https://music.youtube.com",
+                                        kClientProfiles[4].userAgent, true);
+    if (!webResp.empty()) {
+      try {
+        extractPlainLyrics(json::parse(webResp));
+      } catch (...) {}
+    }
+  }
+  if (plainFallbackLines.empty() && !lrcPlain.empty()) {
+    pushPlainTextLines(lrcPlain);
+  }
+
+  if (!plainFallbackLines.empty()) {
+    outLines = std::move(plainFallbackLines);
+    outTimed = false;
+    return true;
+  }
+
+  return false;
 }
 
 } // namespace switube

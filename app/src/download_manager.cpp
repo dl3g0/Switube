@@ -395,6 +395,29 @@ bool DownloadManager::startDownload(const YtTrack& track, std::function<void(boo
       const uint64_t CHUNK_SIZE = 512 * 1024;
       bool downloadFailed = false;
 
+      std::string streamUa = stream.userAgent;
+      std::string streamOrigin = stream.origin;
+      if (streamUa.empty()) {
+        resolveStreamHeadersForUrl(stream.url, streamUa, streamOrigin);
+      }
+
+      auto buildStreamHeaders = [&](const char* extraRangeHeader) -> struct curl_slist* {
+        struct curl_slist* h = nullptr;
+        std::string uaHdr = "User-Agent: " + streamUa;
+        h = curl_slist_append(h, uaHdr.c_str());
+        if (!streamOrigin.empty()) {
+          std::string originHdr = "Origin: " + streamOrigin;
+          std::string refererHdr = "Referer: " + streamOrigin + "/";
+          h = curl_slist_append(h, originHdr.c_str());
+          h = curl_slist_append(h, refererHdr.c_str());
+        }
+        if (extraRangeHeader && extraRangeHeader[0]) {
+          h = curl_slist_append(h, "Connection: keep-alive");
+          h = curl_slist_append(h, extraRangeHeader);
+        }
+        return h;
+      };
+
       if (totalContentLen > 0) {
         uint64_t downloaded = 0;
         int retries = 0;
@@ -409,10 +432,7 @@ bool DownloadManager::startDownload(const YtTrack& track, std::function<void(boo
                         static_cast<unsigned long long>(downloaded),
                         static_cast<unsigned long long>(endByte));
 
-          struct curl_slist* chunkHeaders = nullptr;
-          chunkHeaders = curl_slist_append(chunkHeaders, "User-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 Version/26.0 Safari/605.1.15");
-          chunkHeaders = curl_slist_append(chunkHeaders, "Connection: keep-alive");
-          chunkHeaders = curl_slist_append(chunkHeaders, rangeHeader);
+          struct curl_slist* chunkHeaders = buildStreamHeaders(rangeHeader);
 
           curl_easy_setopt(curl, CURLOPT_HTTPHEADER, chunkHeaders);
           curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 25000L);
@@ -446,9 +466,14 @@ bool DownloadManager::startDownload(const YtTrack& track, std::function<void(boo
             std::this_thread::sleep_for(std::chrono::milliseconds(250 * retries));
           }
         }
+        if (!downloadFailed && audioData.size() != totalContentLen) {
+          nxlog::pushf("DownloadManager: size mismatch for '%s' (%zu vs %llu)",
+                       track.id.c_str(), audioData.size(),
+                       static_cast<unsigned long long>(totalContentLen));
+          downloadFailed = true;
+        }
       } else {
-        struct curl_slist* headers = nullptr;
-        headers = curl_slist_append(headers, "User-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 Version/26.0 Safari/605.1.15");
+        struct curl_slist* headers = buildStreamHeaders(nullptr);
         curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
         curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1024L);
         curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 15L);

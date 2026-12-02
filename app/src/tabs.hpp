@@ -93,6 +93,7 @@ class LibraryTab : public brls::Box {
  private:
   void refresh();
   void updateLabels();
+  void updatePlayModeButtons();
 
   bool showPlaylists = false;
   brls::Label* titleLabel = nullptr;
@@ -101,6 +102,10 @@ class LibraryTab : public brls::Box {
   brls::Label* syncBtnLabel = nullptr;
   swui::FilterChip* chipFavorites = nullptr;
   swui::FilterChip* chipPlaylists = nullptr;
+  brls::Box* favOrderBtn = nullptr;
+  brls::Label* favOrderLabel = nullptr;
+  brls::Box* favShuffleBtn = nullptr;
+  brls::Label* favShuffleLabel = nullptr;
   brls::Box* content = nullptr;
   swui::ScrollSentinel* scrollSentinel = nullptr;
   std::vector<std::string> renderedFavoriteIds;
@@ -123,13 +128,19 @@ class DownloadsTab : public brls::Box {
  private:
   void refresh();
   void updateLabels();
+  void updatePlayModeButtons();
 
   brls::Label* titleLabel = nullptr;
   brls::Label* subtitleLabel = nullptr;
+  brls::Box* dlOrderBtn = nullptr;
+  brls::Label* dlOrderLabel = nullptr;
+  brls::Box* dlShuffleBtn = nullptr;
+  brls::Label* dlShuffleLabel = nullptr;
   brls::Box* content = nullptr;
   size_t observerId = 0;
   size_t i18nObserverId = 0;
   size_t downloadObsId = 0;
+  size_t ytEngineObsId = 0;
   std::shared_ptr<std::atomic_bool> alive;
 };
 
@@ -148,8 +159,24 @@ class NowPlayingTab : public brls::Box {
  private:
   void refresh();
   void updateLabels();
+  void setLyricsMode(bool enabled);
+  void loadLyricsForTrack(const std::string& trackId,
+                          const std::string& title,
+                          const std::string& artist,
+                          uint32_t durationMs);
 
   brls::Image* artwork = nullptr;
+  brls::Label* leftTrackTitle = nullptr;
+  brls::Label* leftTrackArtist = nullptr;
+  brls::Box* statusRow = nullptr;
+  brls::Box* playerRightBox = nullptr;
+  brls::Box* lyricsRightBox = nullptr;
+  brls::Label* lyricsSourceLabel = nullptr;
+  brls::Box* closeLyricsBtn = nullptr;
+  brls::Label* closeLyricsBtnLabel = nullptr;
+  brls::ScrollingFrame* lyricsScroller = nullptr;
+  brls::Box* lyricsContent = nullptr;
+
   brls::Label* contextLabel = nullptr;
   brls::Label* titleLabel = nullptr;
   brls::Label* artistLabel = nullptr;
@@ -169,7 +196,17 @@ class NowPlayingTab : public brls::Box {
   brls::Label* favBtnLabel = nullptr;
   brls::Box* downloadBtn = nullptr;
   swui::DownloadBadge* downloadBadge = nullptr;
+  brls::Box* lyricsBtn = nullptr;
+  brls::Label* lyricsBtnLabel = nullptr;
   brls::Label* deviceLabel = nullptr;
+
+  bool lyricsMode = false;
+  bool lyricsTimed = false;
+  int activeLyricIndex = -1;
+  std::string lyricsTrackId;
+  std::vector<switube::YtLyricLine> lyricsLines;
+  std::vector<brls::Box*> lyricsRowBoxes;
+  std::vector<brls::Label*> lyricsRowLabels;
 
   std::string loadedArtworkUrl;
   std::string lastDownloadHint;
@@ -177,6 +214,7 @@ class NowPlayingTab : public brls::Box {
   size_t i18nObserverId = 0;
   size_t downloadObsId = 0;
   void handleDownloadCurrentTrack();
+  void handleShowLyrics();
   std::shared_ptr<std::atomic_bool> alive;
 };
 
@@ -198,12 +236,15 @@ class SettingsTab : public brls::Box {
   brls::Label* subtitleLabel = nullptr;
   brls::Box* content = nullptr;
   brls::Header* accountHeader = nullptr;
+  brls::Label* accountDescLabel = nullptr;
   brls::Box* accountContainer = nullptr;
   brls::View* primaryAccountFocus = nullptr;
   brls::Header* langHeader = nullptr;
+  brls::Label* langDescLabel = nullptr;
   swui::FilterChip* chipEs = nullptr;
   swui::FilterChip* chipEn = nullptr;
   brls::Header* updateHeader = nullptr;
+  brls::Label* updateDescLabel = nullptr;
   brls::Label* versionLabel = nullptr;
   brls::Box* checkUpdatesBtn = nullptr;
   brls::Box* viewChangelogBtn = nullptr;

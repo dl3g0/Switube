@@ -14,6 +14,24 @@ TrackListActivity::TrackListActivity(switube::YtTrack collection)
 
 TrackListActivity::~TrackListActivity() {
   alive->store(false);
+  if (engineObserverId != 0) {
+    switube::YtEngine::getInstance().removeObserver(engineObserverId);
+    engineObserverId = 0;
+  }
+}
+
+void TrackListActivity::updatePlayModeButtons() {
+  if (currentTracks.empty()) return;
+  bool shuf = switube::YtEngine::getInstance().isShuffle();
+  playAllLabel->setText((shuf ? "" : "▶ ") + tr("tracklist.play_all"));
+  playAll->setFocusable(true);
+  playAll->setBackgroundColor(shuf ? swui::surfaceRaised() : swui::accent());
+  playAllLabel->setTextColor(swui::textPrimary());
+
+  playShuffleLabel->setText((shuf ? "▶ " : "") + tr("tracklist.play_shuffle"));
+  playShuffle->setFocusable(true);
+  playShuffle->setBackgroundColor(shuf ? swui::accent() : swui::surfaceRaised());
+  playShuffleLabel->setTextColor(swui::textPrimary());
 }
 
 void TrackListActivity::onContentAvailable() {
@@ -70,6 +88,12 @@ void TrackListActivity::onContentAvailable() {
       tr("tracklist.loading_panel_desc")));
 
   auto token = alive;
+  engineObserverId = switube::YtEngine::getInstance().addObserver([this, token]() {
+    brls::sync([this, token]() {
+      if (token->load()) updatePlayModeButtons();
+    });
+  });
+
   switube::launchWorkerWithStack([this, token]() {
     std::vector<switube::YtTrack> tracks;
     std::string nextTok;
@@ -157,15 +181,7 @@ void TrackListActivity::showTracks(const std::vector<switube::YtTrack>& tracks, 
   }
   subtitle->setText(info);
 
-  playAllLabel->setText(tr("tracklist.play_all"));
-  playAll->setFocusable(true);
-  playAll->setBackgroundColor(swui::accent());
-  playAllLabel->setTextColor(swui::textPrimary());
-
-  playShuffleLabel->setText(tr("tracklist.play_shuffle"));
-  playShuffle->setFocusable(true);
-  playShuffle->setBackgroundColor(swui::surfaceRaised());
-  playShuffleLabel->setTextColor(swui::textPrimary());
+  updatePlayModeButtons();
 
   for (size_t i = startIdx; i < currentTracks.size(); ++i) {
     auto* row = new swui::TrackRow();

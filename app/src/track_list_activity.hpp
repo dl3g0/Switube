@@ -20,6 +20,7 @@ class TrackListActivity : public brls::Activity {
  private:
   void showTracks(const std::vector<switube::YtTrack>& tracks, bool append = false);
   void loadMore();
+  void updatePlayModeButtons();
 
   switube::YtTrack collection;
   std::vector<switube::YtTrack> currentTracks;
@@ -27,6 +28,7 @@ class TrackListActivity : public brls::Activity {
   bool isLoadingMore = false;
   swui::ScrollSentinel* scrollSentinel = nullptr;
   std::shared_ptr<std::atomic_bool> alive;
+  size_t engineObserverId = 0;
 
   BRLS_BIND(brls::Image, artwork, "artwork");
   BRLS_BIND(brls::Label, title, "title");

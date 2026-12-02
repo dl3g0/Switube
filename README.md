@@ -52,9 +52,10 @@ Switube está compuesto por dos módulos diseñados para funcionar tanto de form
 - **Descargas Offline Nativas (`.opus`):**
   - Descarga cualquier canción o video con un solo botón para escucharla **sin conexión a Internet**.
   - Las pistas se almacenan en `/config/Switube/downloads/` junto con su índice de metadatos (`downloads.json`), listas para reproducirse al instante tanto en la app como desde el overlay.
-- **Interfaz Obsidiana/Carmesí, Reproducción Dual y MiniPlayer Flotante:**
+- **Interfaz Obsidiana/Carmesí, Reproducción Dual, Letras en Vivo y MiniPlayer Flotante:**
   - Barra lateral translúcida redondeada, *MiniPlayer* flotante tipo cristal con barra de progreso en vivo, y vista *En Reproducción* en card flotante con carátula HD ambiental, botón de *Me gusta* (`♥`/`♡`) y controles de **Aleatorio** y **Repetir** (`Off` / `Una` / `Todas`).
-  - Botones duales **En orden** / **Aleatorio** en playlists, álbumes, favoritos y descargas.
+  - **Letras sincronizadas en tiempo real** dentro de *En Reproducción* (`YouTube Music` + respaldo automático `LRCLIB`), con auto-scroll suave y salto directo al pulsar cualquier verso.
+  - Botones duales **En orden** / **Aleatorio** sincronizados con estado visual activo en playlists, álbumes, favoritos y descargas.
 - **Auto-Actualizador Integrado:** Comprueba nuevas versiones en GitHub Releases al iniciar o desde *Ajustes*, consulta el historial de cambios y descarga/instala el paquete `Switube-Complete-SD.zip` directamente desde la consola.
 - **Multilenguaje Automático:** Detección automática del idioma del sistema de la consola (**Español** / **Inglés**) con selector en vivo desde *Ajustes*.
 
@@ -104,7 +105,8 @@ Switube está compuesto por dos módulos diseñados para funcionar tanto de form
 | **Y** | Play / Pausa rápida desde cualquier pantalla *(o Me gusta en En Reproducción)* |
 | **L / R** | Canción Anterior / Siguiente |
 | **ZL / ZR** | Bajar / Subir volumen |
-| **Pantalla Táctil** | Toque directo sobre tarjetas, botones, barra de progreso e íconos de descarga |
+| **Pantalla Táctil** | Toque directo sobre tarjetas, botones, barra de progreso, versos sincronizados e íconos de descarga |
+| **Letras *(en En Reproducción)*** | Pulsa **Letras** para ver la letra junto a la carátula; **`A`** sobre una línea sincronizada salta a ese momento y **`B`** vuelve a los controles |
 
 ### En el Overlay (`Switube.ovl` — Vista *En Reproducción*)
 

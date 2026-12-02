@@ -26,7 +26,11 @@ class YtAudioPlayer {
   void shutdown();
 
   // Inicia la reproducción de una URL directa de audio o ruta local (Opus/WebM/AAC)
-  void play(const std::string& streamUrl, uint32_t durationMs = 0, uint64_t contentLength = 0);
+  void play(const std::string& streamUrl,
+            uint32_t durationMs = 0,
+            uint64_t contentLength = 0,
+            const std::string& userAgent = "",
+            const std::string& origin = "");
   void pause();
   void resume();
   void stop();
@@ -53,6 +57,8 @@ class YtAudioPlayer {
     std::string url;
     uint32_t durationMs = 0;
     uint64_t contentLength = 0;
+    std::string userAgent;
+    std::string origin;
     uint64_t generation = 0;
     std::shared_ptr<std::atomic<bool>> stopToken;
   };

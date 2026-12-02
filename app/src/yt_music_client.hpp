@@ -53,8 +53,20 @@ struct AudioStreamUrl {
   int bitrate = 0;        // ej. 160000
   uint32_t approxDurationMs = 0;
   uint64_t contentLength = 0;
+  std::string userAgent;
+  std::string origin;
   bool isDirect = true;
 };
+
+struct YtLyricLine {
+  uint64_t timeMs = 0;
+  uint64_t endMs = 0;
+  std::string text;
+};
+
+void resolveStreamHeadersForUrl(const std::string& url,
+                                std::string& outUserAgent,
+                                std::string& outOrigin);
 
 struct YtDeviceCode {
   std::string deviceCode;
@@ -152,6 +164,14 @@ class YtMusicClient {
   }
 
   bool rateTrack(const std::string& videoId, bool like);
+
+  // 8. Letras oficiales de YouTube Music + LRCLIB sincronizadas
+  bool getTrackLyrics(const std::string& videoId,
+                      const std::string& title,
+                      const std::string& artist,
+                      uint32_t durationMs,
+                      std::vector<YtLyricLine>& outLines,
+                      bool& outTimed);
 
   void setAuthCookies(const std::string& cookies);
 

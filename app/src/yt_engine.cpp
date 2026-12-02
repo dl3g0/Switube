@@ -311,7 +311,8 @@ void YtEngine::playQueueIndex(size_t startIndex) {
       nxlog::pushf("Playback stream resolved for '%s' (%s, bitrate: %d)",
                    trackId.c_str(), stream.codec.c_str(), stream.bitrate);
 
-      YtAudioPlayer::getInstance().play(stream.url, stream.approxDurationMs, stream.contentLength);
+      YtAudioPlayer::getInstance().play(stream.url, stream.approxDurationMs, stream.contentLength,
+                                      stream.userAgent, stream.origin);
     } else {
       int fails = ++consecutiveResolveFails_;
       nxlog::pushf("Playback failed to resolve stream for '%s' (fails=%d).", trackId.c_str(), fails);
