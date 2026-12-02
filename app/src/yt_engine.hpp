@@ -50,7 +50,8 @@ class YtEngine {
   // Control de reproducción
   void playTrack(const YtTrack& track);
   void playQueue(const std::vector<YtTrack>& tracks, size_t startIndex = 0);
-  void playQueueWithMode(const std::vector<YtTrack>& tracks, size_t startIndex, bool shuffled);
+  void playQueueWithMode(const std::vector<YtTrack>& tracks, size_t startIndex, bool shuffled,
+                         bool allowRadioSeed = false);
   void playQueueShuffled(const std::vector<YtTrack>& tracks);
   void playPause();
   void next();
@@ -98,6 +99,7 @@ class YtEngine {
 
   void notifyObservers();
   void playQueueIndex(size_t index);
+  void playQueueIndexInternal(size_t index, bool isRetry, uint32_t resumePosMs);
   void playbackThreadLoop();
   void loadFavorites();
   void saveFavorites();
@@ -126,8 +128,11 @@ class YtEngine {
 
   std::atomic<bool> isRunning_{false};
   std::atomic<uint64_t> playRequestGen_{0};
+  std::atomic<uint64_t> queueGen_{0};
   std::atomic<int> consecutiveResolveFails_{0};
+  std::atomic<int> currentTrackRetries_{0};
   std::chrono::steady_clock::time_point positionMeasuredAt_;
+  void seedRadioForTrack(const std::string& seedVideoId, uint64_t expectedQueueGen);
 };
 
 } // namespace switube

@@ -10,6 +10,7 @@
 #endif
 
 #include "NXConsoleLog.h"
+#include <cmath>
 #include <curl/curl.h>
 #include "yt_engine.hpp"
 #include "download_manager.hpp"
@@ -18,6 +19,7 @@
 #include "playback_shortcuts.hpp"
 #include "ui_helpers.hpp"
 #include "i18n.hpp"
+#include "screen_off.hpp"
 #include "thread_helper.hpp"
 #include "update.hpp"
 
@@ -148,6 +150,7 @@ int main(int argc, char* argv[]) {
   switube::YtEngine::getInstance().init();
   nxlog::push("Initializing DownloadManager...");
   switube::DownloadManager::getInstance().init();
+  switube::ScreenOffManager::getInstance().init();
 
   nxlog::push("Pushing MainActivity...");
   auto* activity = new MainActivity();
@@ -160,9 +163,45 @@ int main(int argc, char* argv[]) {
     }
   });
 
+  bool inputSnapshotReady = false;
+  bool prevButtons[brls::_BUTTON_MAX]{};
+  float anchorAxes[brls::_AXES_MAX]{};
+
   nxlog::push("Entering mainLoop...");
   while (brls::Application::mainLoop()) {
     nxlog::drain();
+
+    bool hadInput = false;
+    const auto& cs = brls::Application::getControllerState();
+    if (!inputSnapshotReady) {
+      for (int i = 0; i < brls::_BUTTON_MAX; ++i) prevButtons[i] = cs.buttons[i];
+      for (int i = 0; i < brls::_AXES_MAX; ++i) anchorAxes[i] = cs.axes[i];
+      inputSnapshotReady = true;
+    } else {
+      for (int i = 0; i < brls::_BUTTON_MAX; ++i) {
+        if (cs.buttons[i] != prevButtons[i]) {
+          prevButtons[i] = cs.buttons[i];
+          hadInput = true;
+        }
+      }
+      for (int i = 0; i < brls::_AXES_MAX; ++i) {
+        if (std::abs(cs.axes[i] - anchorAxes[i]) > 0.25f) {
+          anchorAxes[i] = cs.axes[i];
+          hadInput = true;
+        }
+      }
+    }
+#ifdef __SWITCH__
+    if (!hadInput) {
+      HidTouchScreenState touchState{};
+      hidGetTouchScreenStates(&touchState, 1);
+      if (touchState.count > 0) hadInput = true;
+    }
+#endif
+    if (hadInput) {
+      switube::ScreenOffManager::getInstance().notifyUserActivity();
+    }
+    switube::ScreenOffManager::getInstance().tickIdle();
   }
 
   nxlog::push("Exiting mainLoop...");

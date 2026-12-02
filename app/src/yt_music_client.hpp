@@ -173,6 +173,11 @@ class YtMusicClient {
                       std::vector<YtLyricLine>& outLines,
                       bool& outTimed);
 
+  // 9. Cola de radio / Autoplay (RDAMVM<videoId>) para continuar tras un single
+  bool getRadioTracks(const std::string& videoId,
+                      std::vector<YtTrack>& outTracks,
+                      size_t limit = 15);
+
   void setAuthCookies(const std::string& cookies);
 
  private:

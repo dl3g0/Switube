@@ -26,6 +26,7 @@ typedef struct SwitubeIpcRawHeader {
   };
 } SwitubeIpcRawHeader;
 
+#ifdef SWITUBE_IPC_TRACE
 static FILE* g_trace_file;
 
 static void traceOpen(void) {
@@ -47,6 +48,14 @@ static void traceClose(void) {
   fclose(g_trace_file);
   g_trace_file = NULL;
 }
+#else
+static void traceOpen(void) {}
+static void traceResult(const char* stage, Result result) {
+  (void)stage;
+  (void)result;
+}
+static void traceClose(void) {}
+#endif
 
 static void clearMessageBuffer(void) {
   memset(armGetTls(), 0, switube_IPC_TLS_BUFFER_SIZE);

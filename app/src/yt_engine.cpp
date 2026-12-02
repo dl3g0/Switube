@@ -101,6 +101,52 @@ bool YtEngine::init() {
     notifyObservers();
   });
 
+  YtAudioPlayer::getInstance().setPrematureEndCallback([this](uint32_t failedAtMs) {
+    if (!isRunning_.load()) return;
+    size_t idx = 0;
+    std::string tid;
+    bool hasQueue = false;
+    {
+      std::lock_guard<std::recursive_mutex> lock(dataMutex_);
+      if (!queue_.empty() && currentQueueIndex_ < queue_.size()) {
+        idx = currentQueueIndex_;
+        tid = queue_[idx].id;
+        hasQueue = true;
+      }
+    }
+    if (!hasQueue) return;
+
+#ifndef SWITUBE_BACKGROUND_SERVICE
+    int retryNum = currentTrackRetries_.fetch_add(1);
+    if (retryNum == 0) {
+      uint32_t resumeMs = (failedAtMs > 5000) ? failedAtMs : 0;
+      nxlog::pushf("YtEngine: stream '%s' ended prematurely at %u ms; retrying with fresh URL...",
+                   tid.c_str(), failedAtMs);
+      playQueueIndexInternal(idx, true, resumeMs);
+      return;
+    }
+#endif
+
+    int fails = ++consecutiveResolveFails_;
+    bool canAdvance = false;
+    {
+      std::lock_guard<std::recursive_mutex> lock(dataMutex_);
+      canAdvance = (!queue_.empty() && queue_.size() > 1 && fails < 3);
+      if (!canAdvance) {
+        state_ = PlaybackState::Error;
+      }
+    }
+    if (canAdvance) {
+      nxlog::pushf("YtEngine: track '%s' interrupted after retry (fails=%d), skipping to next",
+                   tid.c_str(), fails);
+      next();
+    } else {
+      nxlog::pushf("YtEngine: playback stopped on '%s' after retries (fails=%d)",
+                   tid.c_str(), fails);
+      notifyObservers();
+    }
+  });
+
   loadFavorites();
   loadUserPlaylists();
   isRunning_ = true;
@@ -197,7 +243,7 @@ void YtEngine::playTrack(const YtTrack& track) {
     return;
   }
 
-  playQueue({track}, 0);
+  playQueueWithMode({track}, 0, shuffle_.load(), true);
 }
 
 void YtEngine::playQueue(const std::vector<YtTrack>& tracks, size_t startIndex) {
@@ -214,11 +260,15 @@ void YtEngine::playQueueShuffled(const std::vector<YtTrack>& tracks) {
   playQueueWithMode(tracks, dist(rng), true);
 }
 
-void YtEngine::playQueueWithMode(const std::vector<YtTrack>& tracks, size_t startIndex, bool shuffled) {
+void YtEngine::playQueueWithMode(const std::vector<YtTrack>& tracks, size_t startIndex, bool shuffled,
+                                 bool allowRadioSeed) {
   if (tracks.empty() || startIndex >= tracks.size()) return;
 
+  uint64_t qGen = 0;
+  std::string seedId;
   {
     std::lock_guard<std::recursive_mutex> lock(dataMutex_);
+    qGen = ++queueGen_;
     originalQueue_ = tracks;
     shuffle_.store(shuffled);
     if (shuffled) {
@@ -237,14 +287,78 @@ void YtEngine::playQueueWithMode(const std::vector<YtTrack>& tracks, size_t star
     } else {
       queue_ = tracks;
     }
+    if (allowRadioSeed && tracks.size() == 1 && !tracks[0].isPlaylist && tracks[0].id.size() == 11) {
+      seedId = tracks[0].id;
+    }
   }
   playQueueIndex(startIndex);
+  if (!seedId.empty()) {
+    seedRadioForTrack(seedId, qGen);
+  }
+}
+
+void YtEngine::seedRadioForTrack(const std::string& seedVideoId, uint64_t expectedQueueGen) {
+#ifndef SWITUBE_BACKGROUND_SERVICE
+  if (seedVideoId.size() != 11) return;
+  launchWorkerWithStack([this, seedVideoId, expectedQueueGen]() {
+    std::vector<YtTrack> radioTracks;
+    if (!client_.getRadioTracks(seedVideoId, radioTracks, 15) || radioTracks.empty()) {
+      return;
+    }
+    if (!isRunning_.load() || queueGen_.load() != expectedQueueGen) {
+      return;
+    }
+
+    if (shuffle_.load() && radioTracks.size() > 1) {
+      std::random_device rd;
+      uint64_t seed = static_cast<uint64_t>(rd()) ^
+                      static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+      std::mt19937 rng(static_cast<uint32_t>(seed ^ (seed >> 32)));
+      std::shuffle(radioTracks.begin(), radioTracks.end(), rng);
+    }
+
+    bool appended = false;
+    {
+      std::lock_guard<std::recursive_mutex> lock(dataMutex_);
+      if (!isRunning_.load() || queueGen_.load() != expectedQueueGen) return;
+      for (const auto& rt : radioTracks) {
+        bool dup = false;
+        for (const auto& existing : queue_) {
+          if (existing.id == rt.id) {
+            dup = true;
+            break;
+          }
+        }
+        if (!dup) {
+          originalQueue_.push_back(rt);
+          queue_.push_back(rt);
+          appended = true;
+        }
+      }
+    }
+    if (appended && isRunning_.load()) {
+      nxlog::pushf("YtEngine: seeded %zu radio tracks after single '%s'",
+                   radioTracks.size(), seedVideoId.c_str());
+      notifyObservers();
+    }
+  });
+#else
+  (void)seedVideoId;
+  (void)expectedQueueGen;
+#endif
 }
 
 void YtEngine::playQueueIndex(size_t startIndex) {
+  playQueueIndexInternal(startIndex, false, 0);
+}
+
+void YtEngine::playQueueIndexInternal(size_t startIndex, bool isRetry, uint32_t resumePosMs) {
   std::string trackId;
   uint32_t dur = 0;
   uint64_t requestGen = ++playRequestGen_;
+  if (!isRetry) {
+    currentTrackRetries_.store(0);
+  }
 
   // Detener inmediatamente la pista anterior para que no continúe sonando ni reporte posición
   YtAudioPlayer::getInstance().stop();
@@ -263,7 +377,7 @@ void YtEngine::playQueueIndex(size_t startIndex) {
     nowPlaying_.album = current.album;
     nowPlaying_.imageUrl = !localImg.empty() ? localImg : current.imageUrl;
     nowPlaying_.durationMs = current.durationMs;
-    nowPlaying_.positionMs = 0;
+    nowPlaying_.positionMs = resumePosMs;
     nowPlaying_.isFavorite = isFavorite(current.id);
     dur = nowPlaying_.durationMs;
 
@@ -276,7 +390,7 @@ void YtEngine::playQueueIndex(size_t startIndex) {
   std::string localPath = findLocalAudioTrack(trackId);
   if (!localPath.empty()) {
     nxlog::pushf("playQueue: playing local downloaded track '%s' (%s)", trackId.c_str(), localPath.c_str());
-    YtAudioPlayer::getInstance().play(localPath, dur, 0);
+    YtAudioPlayer::getInstance().play(localPath, dur, 0, "", "", resumePosMs);
     return;
   }
 
@@ -290,7 +404,7 @@ void YtEngine::playQueueIndex(size_t startIndex) {
   return;
 #else
   // Lanzar resolución y arranque con stack de 512 KiB para TLS/mbedtls
-  launchWorkerWithStack([this, trackId, requestGen]() {
+  launchWorkerWithStack([this, trackId, requestGen, dur, resumePosMs]() {
     AudioStreamUrl stream;
     bool ok = client_.resolveAudioStream(trackId, stream);
 
@@ -302,17 +416,18 @@ void YtEngine::playQueueIndex(size_t startIndex) {
 
     if (ok) {
       consecutiveResolveFails_.store(0);
+      uint32_t effectiveDur = (stream.approxDurationMs > 0) ? stream.approxDurationMs : dur;
       {
         std::lock_guard<std::recursive_mutex> lock(dataMutex_);
-        if (stream.approxDurationMs > 0 && nowPlaying_.durationMs == 0) {
-          nowPlaying_.durationMs = stream.approxDurationMs;
+        if (effectiveDur > 0 && nowPlaying_.durationMs == 0) {
+          nowPlaying_.durationMs = effectiveDur;
         }
       }
       nxlog::pushf("Playback stream resolved for '%s' (%s, bitrate: %d)",
                    trackId.c_str(), stream.codec.c_str(), stream.bitrate);
 
-      YtAudioPlayer::getInstance().play(stream.url, stream.approxDurationMs, stream.contentLength,
-                                      stream.userAgent, stream.origin);
+      YtAudioPlayer::getInstance().play(stream.url, effectiveDur, stream.contentLength,
+                                      stream.userAgent, stream.origin, resumePosMs);
     } else {
       int fails = ++consecutiveResolveFails_;
       nxlog::pushf("Playback failed to resolve stream for '%s' (fails=%d).", trackId.c_str(), fails);

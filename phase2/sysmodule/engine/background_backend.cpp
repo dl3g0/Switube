@@ -12,8 +12,8 @@
 namespace switube::phase2 {
 namespace {
 
-constexpr auto PollInterval = std::chrono::milliseconds(50);
-constexpr auto SnapshotInterval = std::chrono::milliseconds(250);
+constexpr auto PollInterval = std::chrono::milliseconds(100);
+constexpr auto SnapshotInterval = std::chrono::milliseconds(500);
 constexpr const char* ArtworkUrlFile = "/config/Switube/current-artwork-url";
 constexpr const char* ArtworkUrlTemporary = "/config/Switube/current-artwork-url.tmp";
 constexpr size_t MaxBrowseItems = 32;
@@ -104,7 +104,7 @@ bool BackgroundBackend::start() {
   core.publishSeekable(true, monotonicMs());
 
   Result rc = threadCreate(&workerThread, &BackgroundBackend::threadEntry, this,
-                           s_workerStack, sizeof(s_workerStack), 49, 3);
+                           s_workerStack, sizeof(s_workerStack), 53, 3);
   if (R_FAILED(rc)) {
     nxlog::pushf("BackgroundBackend: threadCreate failed: 0x%08X", rc);
     running.store(false);

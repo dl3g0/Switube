@@ -10,6 +10,8 @@
 #include "track_list_activity.hpp"
 #include "artist_activity.hpp"
 #include "i18n.hpp"
+#include "platform_controls.hpp"
+#include "screen_off.hpp"
 #include "update.hpp"
 
 using switube::launchWorkerWithStack;
@@ -511,19 +513,8 @@ void SearchTab::renderResults(const std::vector<switube::YtTrack>& tracks, bool 
         brls::Application::pushActivity(new ArtistActivity(track.id, track.title, track.imageUrl));
       } else if (track.isPlaylist) {
         brls::Application::pushActivity(new TrackListActivity(track));
-      } else {
-        std::vector<switube::YtTrack> playable;
-        size_t playIdx = 0;
-        for (size_t k = 0; k < currentResults.size(); ++k) {
-          const auto& candidate = currentResults[k];
-          if (!candidate.isPlaylist && !candidate.isArtist && candidate.id.size() == 11) {
-            if (k == i) playIdx = playable.size();
-            playable.push_back(candidate);
-          }
-        }
-        if (!playable.empty()) {
-          switube::YtEngine::getInstance().playQueue(playable, playIdx);
-        }
+      } else if (track.id.size() == 11) {
+        switube::YtEngine::getInstance().playTrack(track);
       }
     });
     row->getFocusEvent()->subscribe([this, i](brls::View*) {
@@ -1510,11 +1501,24 @@ NowPlayingTab::NowPlayingTab() : alive(std::make_shared<std::atomic_bool>(true))
   lyricsBtn->setHeight(46);
   lyricsBtn->setCornerRadius(23);
   lyricsBtn->setHighlightCornerRadius(23);
-  lyricsBtn->setMarginLeft(14);
+  lyricsBtn->setMarginLeft(12);
+
+  screenOffBtn = swui::makeActionButton(
+      tr("now_playing.screen_off"),
+      [](brls::View*) {
+        switube::ScreenOffManager::getInstance().activateNow();
+        return true;
+      },
+      false, &screenOffBtnLabel);
+  screenOffBtn->setHeight(46);
+  screenOffBtn->setCornerRadius(23);
+  screenOffBtn->setHighlightCornerRadius(23);
+  screenOffBtn->setMarginLeft(12);
 
   actionRow->addView(favBtn);
   actionRow->addView(downloadBtn);
   actionRow->addView(lyricsBtn);
+  actionRow->addView(screenOffBtn);
   playerRightBox->addView(actionRow);
   rightCol->addView(playerRightBox);
 
@@ -1578,21 +1582,39 @@ NowPlayingTab::NowPlayingTab() : alive(std::make_shared<std::atomic_bool>(true))
   // Acciones rápidas de gatillos para buscar (ocultas del menú inferior)
   registerAction(
       "Seek -10s", brls::BUTTON_LT,
-      [](brls::View*) {
+      [this](brls::View*) {
         auto& eng = switube::YtEngine::getInstance();
         auto now = eng.getNowPlaying();
         if (now.positionMs > 10000) eng.seekTo(now.positionMs - 10000);
         else eng.seekTo(0);
+        if (lyricsMode) {
+          lyricsUserBrowsing = false;
+          lyricsJustSeekedLine = false;
+          lyricsNeedsAutoScroll = true;
+          lastLyricsFocusedView = nullptr;
+          if (lyricsScroller && lyricsScroller->isChildFocused() && closeLyricsBtn) {
+            brls::Application::giveFocus(closeLyricsBtn);
+          }
+        }
         return true;
       },
       true, true);
 
   registerAction(
       "Seek +10s", brls::BUTTON_RT,
-      [](brls::View*) {
+      [this](brls::View*) {
         auto& eng = switube::YtEngine::getInstance();
         auto now = eng.getNowPlaying();
         if (now.positionMs + 10000 < now.durationMs) eng.seekTo(now.positionMs + 10000);
+        if (lyricsMode) {
+          lyricsUserBrowsing = false;
+          lyricsJustSeekedLine = false;
+          lyricsNeedsAutoScroll = true;
+          lastLyricsFocusedView = nullptr;
+          if (lyricsScroller && lyricsScroller->isChildFocused() && closeLyricsBtn) {
+            brls::Application::giveFocus(closeLyricsBtn);
+          }
+        }
         return true;
       },
       true, true);
@@ -1632,6 +1654,9 @@ NowPlayingTab::NowPlayingTab() : alive(std::make_shared<std::atomic_bool>(true))
 
 NowPlayingTab::~NowPlayingTab() {
   alive->store(false);
+  if (lyricsMode) {
+    switube::ScreenOffManager::getInstance().setIdleInhibited(false);
+  }
   switube::YtEngine::getInstance().removeObserver(observerId);
   switube::I18n::getInstance().removeObserver(i18nObserverId);
   if (downloadObsId != 0) {
@@ -1663,6 +1688,7 @@ void NowPlayingTab::handleDownloadCurrentTrack() {
 void NowPlayingTab::setLyricsMode(bool enabled) {
   if (lyricsMode == enabled) return;
   lyricsMode = enabled;
+  switube::ScreenOffManager::getInstance().setIdleInhibited(enabled);
 
   if (artwork) {
     float sz = enabled ? 270.0f : 340.0f;
@@ -1685,6 +1711,11 @@ void NowPlayingTab::setLyricsMode(bool enabled) {
   }
 
   if (enabled) {
+    lyricsUserBrowsing = false;
+    lyricsJustSeekedLine = false;
+    lyricsNeedsAutoScroll = true;
+    lastLyricsFocusedView = nullptr;
+    prevLyricsOffsetY = lyricsScroller ? lyricsScroller->getContentOffsetY() : 0.0f;
     const auto now = switube::YtEngine::getInstance().getNowPlaying();
     if (!now.id.empty() && now.id != lyricsTrackId) {
       loadLyricsForTrack(now.id, now.title, now.artist, now.durationMs);
@@ -1707,10 +1738,18 @@ void NowPlayingTab::loadLyricsForTrack(const std::string& trackId,
                                        uint32_t durationMs) {
   lyricsTrackId = trackId;
   lyricsTimed = false;
+  lyricsUserBrowsing = false;
+  lyricsJustSeekedLine = false;
+  lyricsNeedsAutoScroll = false;
+  lastLyricsFocusedView = nullptr;
+  prevLyricsOffsetY = 0.0f;
   activeLyricIndex = -1;
   lyricsLines.clear();
   lyricsRowBoxes.clear();
   lyricsRowLabels.clear();
+  if (closeLyricsBtn) {
+    closeLyricsBtn->setCustomNavigationRoute(brls::FocusDirection::DOWN, nullptr);
+  }
 
   if (lyricsSourceLabel) {
     lyricsSourceLabel->setText(tr("now_playing.lyrics_loading"));
@@ -1766,10 +1805,15 @@ void NowPlayingTab::loadLyricsForTrack(const std::string& trackId,
           row->addGestureRecognizer(new brls::TapGestureRecognizer(row));
 
           uint64_t targetMs = ln.timeMs;
-          row->registerClickAction([trackId, targetMs](brls::View*) {
+          row->registerClickAction([this, trackId, targetMs](brls::View* view) {
             auto& eng = switube::YtEngine::getInstance();
             if (eng.getNowPlaying().id == trackId) {
               eng.seekTo(static_cast<uint32_t>(targetMs));
+              lyricsUserBrowsing = true;
+              lyricsJustSeekedLine = true;
+              lastLyricsFocusedView = view;
+              lastLyricsManualInteract = std::chrono::steady_clock::now();
+              lyricsNeedsAutoScroll = true;
             }
             return true;
           });
@@ -1780,6 +1824,10 @@ void NowPlayingTab::loadLyricsForTrack(const std::string& trackId,
           lyricsRowBoxes.push_back(row);
           lyricsRowLabels.push_back(lbl);
         }
+        if (closeLyricsBtn && !lyricsRowBoxes.empty()) {
+          closeLyricsBtn->setCustomNavigationRoute(brls::FocusDirection::DOWN, lyricsRowBoxes[0]);
+        }
+        lyricsNeedsAutoScroll = true;
       } else {
         if (lyricsSourceLabel) lyricsSourceLabel->setText(tr("now_playing.lyrics_plain_badge"));
         std::string combined;
@@ -1811,6 +1859,7 @@ void NowPlayingTab::updateLabels() {
   if (deviceLabel) deviceLabel->setText("Switch Audio (48 kHz)");
   if (lyricsBtnLabel) lyricsBtnLabel->setText(tr("now_playing.lyrics"));
   if (closeLyricsBtnLabel) closeLyricsBtnLabel->setText(tr("now_playing.lyrics_close"));
+  if (screenOffBtnLabel) screenOffBtnLabel->setText(tr("now_playing.screen_off"));
 }
 
 void NowPlayingTab::draw(NVGcontext* vg, float x, float y, float width, float height,
@@ -1845,6 +1894,7 @@ void NowPlayingTab::draw(NVGcontext* vg, float x, float y, float width, float he
   }
 
   if (lyricsMode && lyricsTimed && !lyricsLines.empty() && now.id == lyricsTrackId) {
+    const auto nowTp = std::chrono::steady_clock::now();
     int newActive = -1;
     for (size_t i = 0; i < lyricsLines.size(); ++i) {
       if (now.positionMs >= lyricsLines[i].timeMs) {
@@ -1855,6 +1905,7 @@ void NowPlayingTab::draw(NVGcontext* vg, float x, float y, float width, float he
     }
     if (newActive != activeLyricIndex) {
       activeLyricIndex = newActive;
+      lyricsNeedsAutoScroll = true;
       for (size_t i = 0; i < lyricsRowLabels.size(); ++i) {
         int idx = static_cast<int>(i);
         if (idx == activeLyricIndex) {
@@ -1868,18 +1919,98 @@ void NowPlayingTab::draw(NVGcontext* vg, float x, float y, float width, float he
           lyricsRowBoxes[i]->setBackgroundColor(nvgRGBA(0, 0, 0, 0));
         }
       }
-      if (activeLyricIndex >= 0 && lyricsScroller && lyricsContent &&
-          !lyricsScroller->isChildFocused() &&
-          static_cast<size_t>(activeLyricIndex) < lyricsRowBoxes.size()) {
-        brls::Box* activeBox = lyricsRowBoxes[activeLyricIndex];
-        float scrollerH = lyricsScroller->getHeight();
-        float contentH = lyricsContent->getHeight();
-        if (scrollerH > 0.0f && contentH > scrollerH) {
-          float relCenter = (activeBox->getY() - lyricsContent->getY()) + activeBox->getHeight() * 0.5f;
-          float maxOffset = contentH - scrollerH;
-          float target = std::clamp(relCenter - scrollerH * 0.42f, 0.0f, maxOffset);
-          lyricsScroller->setContentOffsetY(target, true);
+      if (closeLyricsBtn && !lyricsRowBoxes.empty()) {
+        size_t navIdx = (activeLyricIndex >= 0 && static_cast<size_t>(activeLyricIndex) < lyricsRowBoxes.size())
+                            ? static_cast<size_t>(activeLyricIndex)
+                            : 0;
+        closeLyricsBtn->setCustomNavigationRoute(brls::FocusDirection::DOWN, lyricsRowBoxes[navIdx]);
+      }
+    }
+
+    // Detección de scroll manual (estilo BitChord: suspende auto-scroll y re-engancha por temporizador)
+    const float curOffset = lyricsScroller ? lyricsScroller->getContentOffsetY() : 0.0f;
+    const bool inProgScroll = (nowTp < lyricsProgrammaticScrollUntil);
+    if (!inProgScroll && std::abs(curOffset - prevLyricsOffsetY) > 0.75f) {
+      lyricsUserBrowsing = true;
+      lastLyricsManualInteract = nowTp;
+    }
+    prevLyricsOffsetY = curOffset;
+
+    const bool childFocused = lyricsScroller && lyricsScroller->isChildFocused();
+    brls::View* curFocus = brls::Application::getCurrentFocus();
+    if (childFocused) {
+      if (curFocus != lastLyricsFocusedView) {
+        lastLyricsFocusedView = curFocus;
+        lyricsUserBrowsing = true;
+        lyricsJustSeekedLine = false;
+        lastLyricsManualInteract = nowTp;
+      }
+      const auto& cs = brls::Application::getControllerState();
+      if (cs.buttons[brls::BUTTON_UP] || cs.buttons[brls::BUTTON_DOWN] ||
+          cs.buttons[brls::BUTTON_NAV_UP] || cs.buttons[brls::BUTTON_NAV_DOWN] ||
+          std::abs(cs.axes[brls::LEFT_Y]) > 0.30f || std::abs(cs.axes[brls::RIGHT_Y]) > 0.30f) {
+        lyricsUserBrowsing = true;
+        lyricsJustSeekedLine = false;
+        lastLyricsManualInteract = nowTp;
+      }
+    } else {
+      lastLyricsFocusedView = nullptr;
+    }
+
+    if (lyricsUserBrowsing) {
+      // En pausa (igual que BitChord) no re-engancha hasta que continúe la canción
+      if (engine.getState() != switube::PlaybackState::Playing) {
+        lastLyricsManualInteract = nowTp;
+      } else {
+        bool activeOnScreen = false;
+        if (activeLyricIndex >= 0 &&
+            static_cast<size_t>(activeLyricIndex) < lyricsRowBoxes.size() &&
+            lyricsScroller && lyricsContent) {
+          brls::Box* activeBox = lyricsRowBoxes[activeLyricIndex];
+          float scrollerH = lyricsScroller->getHeight();
+          float relTop = (activeBox->getY() - lyricsContent->getY()) - curOffset;
+          float relBottom = relTop + activeBox->getHeight();
+          activeOnScreen = (scrollerH > 0.0f && relBottom > 8.0f && relTop < scrollerH - 8.0f);
         }
+
+        int64_t resyncDelayMs = 5000;
+        if (lyricsJustSeekedLine) {
+          resyncDelayMs = 600;
+        } else if (activeOnScreen) {
+          resyncDelayMs = (brls::Application::getInputType() == brls::InputType::TOUCH) ? 600 : 2500;
+        }
+
+        const auto idleMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            nowTp - lastLyricsManualInteract).count();
+        if (idleMs >= resyncDelayMs) {
+          lyricsUserBrowsing = false;
+          lyricsJustSeekedLine = false;
+          lyricsNeedsAutoScroll = true;
+          lastLyricsFocusedView = nullptr;
+          if (lyricsScroller && lyricsScroller->isChildFocused() && closeLyricsBtn &&
+              closeLyricsBtn->getVisibility() == brls::Visibility::VISIBLE) {
+            brls::Application::giveFocus(closeLyricsBtn);
+          }
+        }
+      }
+    }
+
+    if (!lyricsUserBrowsing && lyricsNeedsAutoScroll && activeLyricIndex >= 0 &&
+        lyricsScroller && lyricsContent &&
+        static_cast<size_t>(activeLyricIndex) < lyricsRowBoxes.size()) {
+      brls::Box* activeBox = lyricsRowBoxes[activeLyricIndex];
+      float scrollerH = lyricsScroller->getHeight();
+      float contentH = lyricsContent->getHeight();
+      if (scrollerH > 0.0f && contentH > scrollerH) {
+        float relCenter = (activeBox->getY() - lyricsContent->getY()) + activeBox->getHeight() * 0.5f;
+        float maxOffset = contentH - scrollerH;
+        float target = std::clamp(relCenter - scrollerH * 0.42f, 0.0f, maxOffset);
+        lyricsProgrammaticScrollUntil = nowTp + std::chrono::milliseconds(450);
+        lyricsScroller->setContentOffsetY(target, true);
+        prevLyricsOffsetY = lyricsScroller->getContentOffsetY();
+        lyricsNeedsAutoScroll = false;
+      } else if (scrollerH > 0.0f && contentH > 0.0f) {
+        lyricsNeedsAutoScroll = false;
       }
     }
   }
@@ -2142,7 +2273,145 @@ SettingsTab::SettingsTab() : alive(std::make_shared<std::atomic_bool>(true)) {
 
   content->addView(langRow);
 
-  // 3. Actualizaciones (GitHub Releases)
+  // 3. Pantalla y Batería (Apagado de retroiluminación y AOD)
+  screenHeader = new brls::Header();
+  screenHeader->setTitle(tr("settings.screen_header"));
+  screenHeader->setHeight(34);
+  screenHeader->setMarginBottom(4);
+  content->addView(screenHeader);
+
+  screenDescLabel = swui::makeLabel(tr("settings.screen_desc"), 14, swui::textSecondary(), false);
+  screenDescLabel->setMarginBottom(12);
+  content->addView(screenDescLabel);
+
+  auto* screenCard = new brls::Box();
+  screenCard->setCornerRadius(16);
+  screenCard->setBorderThickness(1.0f);
+  screenCard->setBorderColor(nvgRGBA(255, 255, 255, 20));
+  screenCard->setBackgroundColor(swui::surfaceRaised());
+  screenCard->setAxis(brls::Axis::COLUMN);
+  screenCard->setPadding(20, 24, 20, 24);
+  screenCard->setMarginBottom(24);
+
+  auto& screenMgr = switube::ScreenOffManager::getInstance();
+
+  screenTimeoutLabel = swui::makeLabel(tr("settings.screen_timeout_label"), 15, swui::textPrimary(), true);
+  screenTimeoutLabel->setMarginBottom(10);
+  screenCard->addView(screenTimeoutLabel);
+
+  auto* timeoutRow = new brls::Box();
+  timeoutRow->setAxis(brls::Axis::ROW);
+  timeoutRow->setAlignItems(brls::AlignItems::CENTER);
+  timeoutRow->setMarginBottom(18);
+
+  const switube::ScreenOffTimeout timeouts[] = {
+      switube::ScreenOffTimeout::Manual,
+      switube::ScreenOffTimeout::Sec15,
+      switube::ScreenOffTimeout::Sec30,
+      switube::ScreenOffTimeout::Min1,
+      switube::ScreenOffTimeout::Min2,
+  };
+  const char* timeoutKeys[] = {
+      "settings.screen_manual", "settings.screen_15s", "settings.screen_30s",
+      "settings.screen_1m", "settings.screen_2m"
+  };
+  for (size_t i = 0; i < 5; ++i) {
+    auto val = timeouts[i];
+    auto* chip = new swui::FilterChip(tr(timeoutKeys[i]), [this, val]() {
+      switube::ScreenOffManager::getInstance().setTimeout(val);
+      const switube::ScreenOffTimeout opts[] = {
+          switube::ScreenOffTimeout::Manual, switube::ScreenOffTimeout::Sec15,
+          switube::ScreenOffTimeout::Sec30, switube::ScreenOffTimeout::Min1,
+          switube::ScreenOffTimeout::Min2,
+      };
+      for (size_t k = 0; k < screenTimeoutChips.size(); ++k) {
+        screenTimeoutChips[k]->setSelected(opts[k] == val);
+      }
+    });
+    chip->setSelected(screenMgr.getTimeout() == val);
+    chip->setMarginRight(10);
+    timeoutRow->addView(chip);
+    screenTimeoutChips.push_back(chip);
+  }
+  screenCard->addView(timeoutRow);
+
+  screenStyleLabel = swui::makeLabel(tr("settings.screen_style_label"), 15, swui::textPrimary(), true);
+  screenStyleLabel->setMarginBottom(10);
+  screenCard->addView(screenStyleLabel);
+
+  auto* styleRow = new brls::Box();
+  styleRow->setAxis(brls::Axis::ROW);
+  styleRow->setAlignItems(brls::AlignItems::CENTER);
+  styleRow->setMarginBottom(18);
+
+  const switube::ScreenOffStyle styles[] = {
+      switube::ScreenOffStyle::AodBlack,
+      switube::ScreenOffStyle::BacklightOff,
+  };
+  const char* styleKeys[] = {
+      "settings.screen_style_aod",
+      "settings.screen_style_off",
+  };
+  for (size_t i = 0; i < 2; ++i) {
+    auto val = styles[i];
+    auto* chip = new swui::FilterChip(tr(styleKeys[i]), [this, val]() {
+      switube::ScreenOffManager::getInstance().setStyle(val);
+      screenStyleChips[0]->setSelected(val == switube::ScreenOffStyle::AodBlack);
+      screenStyleChips[1]->setSelected(val == switube::ScreenOffStyle::BacklightOff);
+    });
+    chip->setSelected(screenMgr.getStyle() == val);
+    chip->setMarginRight(12);
+    styleRow->addView(chip);
+    screenStyleChips.push_back(chip);
+  }
+  screenCard->addView(styleRow);
+
+  screenSafetyLabel = swui::makeLabel(tr("settings.screen_safety_label"), 15, swui::textPrimary(), true);
+  screenSafetyLabel->setMarginBottom(10);
+  screenCard->addView(screenSafetyLabel);
+
+  auto* safetyRow = new brls::Box();
+  safetyRow->setAxis(brls::Axis::ROW);
+  safetyRow->setAlignItems(brls::AlignItems::CENTER);
+  safetyRow->setMarginBottom(14);
+
+  const switube::AodSafetyTimeout safeties[] = {
+      switube::AodSafetyTimeout::Off,
+      switube::AodSafetyTimeout::Min5,
+      switube::AodSafetyTimeout::Min15,
+      switube::AodSafetyTimeout::Min30,
+  };
+  const char* safetyKeys[] = {
+      "settings.screen_safety_off", "settings.screen_safety_5m",
+      "settings.screen_safety_15m", "settings.screen_safety_30m"
+  };
+  for (size_t i = 0; i < 4; ++i) {
+    auto val = safeties[i];
+    auto* chip = new swui::FilterChip(tr(safetyKeys[i]), [this, val]() {
+      switube::ScreenOffManager::getInstance().setAodSafetyTimeout(val);
+      const switube::AodSafetyTimeout opts[] = {
+          switube::AodSafetyTimeout::Off, switube::AodSafetyTimeout::Min5,
+          switube::AodSafetyTimeout::Min15, switube::AodSafetyTimeout::Min30,
+      };
+      for (size_t k = 0; k < screenSafetyChips.size(); ++k) {
+        screenSafetyChips[k]->setSelected(opts[k] == val);
+      }
+    });
+    chip->setSelected(screenMgr.getAodSafetyTimeout() == val);
+    chip->setMarginRight(10);
+    safetyRow->addView(chip);
+    screenSafetyChips.push_back(chip);
+  }
+  screenCard->addView(safetyRow);
+
+  const bool isOled = (swplatform::getSwitchModel() == swplatform::SwitchModel::Oled);
+  screenModelHintLabel = swui::makeLabel(
+      tr(isOled ? "settings.screen_hint_oled" : "settings.screen_hint_lcd"),
+      13, swui::textSecondary(), false);
+  screenCard->addView(screenModelHintLabel);
+  content->addView(screenCard);
+
+  // 4. Actualizaciones (GitHub Releases)
   updateHeader = new brls::Header();
   updateHeader->setTitle(tr("settings.update_header"));
   updateHeader->setHeight(34);
@@ -2568,6 +2837,34 @@ void SettingsTab::updateLabels() {
   }
   if (langDescLabel) {
     langDescLabel->setText(tr("settings.language_desc"));
+  }
+
+  if (screenHeader) screenHeader->setTitle(tr("settings.screen_header"));
+  if (screenDescLabel) screenDescLabel->setText(tr("settings.screen_desc"));
+  if (screenTimeoutLabel) screenTimeoutLabel->setText(tr("settings.screen_timeout_label"));
+  if (screenStyleLabel) screenStyleLabel->setText(tr("settings.screen_style_label"));
+  if (screenSafetyLabel) screenSafetyLabel->setText(tr("settings.screen_safety_label"));
+  if (screenModelHintLabel) {
+    const bool isOled = (swplatform::getSwitchModel() == swplatform::SwitchModel::Oled);
+    screenModelHintLabel->setText(tr(isOled ? "settings.screen_hint_oled" : "settings.screen_hint_lcd"));
+  }
+  const char* timeoutKeys[] = {
+      "settings.screen_manual", "settings.screen_15s", "settings.screen_30s",
+      "settings.screen_1m", "settings.screen_2m"
+  };
+  for (size_t i = 0; i < screenTimeoutChips.size() && i < 5; ++i) {
+    screenTimeoutChips[i]->setText(tr(timeoutKeys[i]));
+  }
+  const char* styleKeys[] = {"settings.screen_style_aod", "settings.screen_style_off"};
+  for (size_t i = 0; i < screenStyleChips.size() && i < 2; ++i) {
+    screenStyleChips[i]->setText(tr(styleKeys[i]));
+  }
+  const char* safetyKeys[] = {
+      "settings.screen_safety_off", "settings.screen_safety_5m",
+      "settings.screen_safety_15m", "settings.screen_safety_30m"
+  };
+  for (size_t i = 0; i < screenSafetyChips.size() && i < 4; ++i) {
+    screenSafetyChips[i]->setText(tr(safetyKeys[i]));
   }
 
   if (updateHeader) {

@@ -33,11 +33,20 @@ NXAudioSink::NXAudioSink() {
 }
 
 NXAudioSink::~NXAudioSink() {
-  if (initialized) {
-    audoutStopAudioOut();
-    audoutExit();
-  }
+  release();
   for (int i = 0; i < BUFFER_COUNT; i++) free(bufferMem[i]);
+}
+
+void NXAudioSink::release() {
+  if (!initialized) return;
+  audoutStopAudioOut();
+  audoutExit();
+  initialized = false;
+  currentBuffer = 0;
+  currentFill = 0;
+  for (int i = 0; i < BUFFER_COUNT; ++i) bufferQueued[i] = false;
+  resetResampler();
+  nxlog::push("NXAudioSink: audout released");
 }
 
 bool NXAudioSink::ensureInitialized() {

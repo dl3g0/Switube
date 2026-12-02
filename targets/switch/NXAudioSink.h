@@ -24,6 +24,7 @@ class NXAudioSink : public AudioSink {
 
   void feedPCMFrames(const uint8_t* buffer, size_t bytes) override;
   void flush() override;
+  void release();
   bool setParams(uint32_t sampleRate, uint8_t channelCount,
                  uint8_t bitDepth) override;
 

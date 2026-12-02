@@ -30,7 +30,8 @@ class YtAudioPlayer {
             uint32_t durationMs = 0,
             uint64_t contentLength = 0,
             const std::string& userAgent = "",
-            const std::string& origin = "");
+            const std::string& origin = "",
+            uint32_t initialSeekMs = 0);
   void pause();
   void resume();
   void stop();
@@ -50,6 +51,11 @@ class YtAudioPlayer {
   void setPlaybackStartCallback(std::function<void()> cb) {
     std::lock_guard<std::mutex> lock(controlMutex_);
     onStart_ = std::move(cb);
+  }
+
+  void setPrematureEndCallback(std::function<void(uint32_t)> cb) {
+    std::lock_guard<std::mutex> lock(controlMutex_);
+    onPrematureEnd_ = std::move(cb);
   }
 
  private:
@@ -99,6 +105,7 @@ class YtAudioPlayer {
 
   std::function<void()> onComplete_;
   std::function<void()> onStart_;
+  std::function<void(uint32_t)> onPrematureEnd_;
 };
 
 } // namespace switube

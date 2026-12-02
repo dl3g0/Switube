@@ -394,8 +394,10 @@ YtMusicClient::YtMusicClient() {}
 YtMusicClient::~YtMusicClient() {}
 
 bool YtMusicClient::init() {
+#ifndef SWITUBE_BACKGROUND_SERVICE
   curl_global_init(CURL_GLOBAL_ALL);
   loadAuthConfig();
+#endif
   return true;
 }
 
@@ -755,13 +757,22 @@ bool extractDirectAudioStream(const std::string& resp,
         outStream.contentLength = 0;
         if (fmt.contains("approxDurationMs")) {
           try {
-            outStream.approxDurationMs = static_cast<uint32_t>(
-                std::stoul(fmt["approxDurationMs"].get<std::string>()));
+            if (fmt["approxDurationMs"].is_string()) {
+              outStream.approxDurationMs = static_cast<uint32_t>(
+                  std::stoull(fmt["approxDurationMs"].get<std::string>()));
+            } else if (fmt["approxDurationMs"].is_number()) {
+              outStream.approxDurationMs = static_cast<uint32_t>(
+                  fmt["approxDurationMs"].get<uint64_t>());
+            }
           } catch (...) {}
         }
         if (fmt.contains("contentLength")) {
           try {
-            outStream.contentLength = std::stoull(fmt["contentLength"].get<std::string>());
+            if (fmt["contentLength"].is_string()) {
+              outStream.contentLength = std::stoull(fmt["contentLength"].get<std::string>());
+            } else if (fmt["contentLength"].is_number()) {
+              outStream.contentLength = fmt["contentLength"].get<uint64_t>();
+            }
           } catch (...) {}
         }
         outStream.isDirect = true;
@@ -2508,7 +2519,7 @@ bool YtMusicClient::getTrackLyrics(const std::string& videoId,
     CURL* curl = curl_easy_init();
     if (!curl) return false;
     struct curl_slist* headers = nullptr;
-    headers = curl_slist_append(headers, "User-Agent: Switube/0.2.2 (https://github.com/dl3g0/Switube)");
+    headers = curl_slist_append(headers, "User-Agent: Switube/0.2.3 (https://github.com/dl3g0/Switube)");
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
     curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
@@ -2827,6 +2838,125 @@ bool YtMusicClient::getTrackLyrics(const std::string& videoId,
   }
 
   return false;
+}
+
+bool YtMusicClient::getRadioTracks(const std::string& videoId,
+                                   std::vector<YtTrack>& outTracks,
+                                   size_t limit) {
+  outTracks.clear();
+  if (videoId.size() != 11) return false;
+
+  ensureVisitorData();
+
+  json clientObj = {
+      {"clientName", "WEB_REMIX"},
+      {"clientVersion", "1.20260707.12.00"},
+      {"hl", I18n::getInstance().getHl()},
+      {"gl", I18n::getInstance().getGl()}
+  };
+  if (!visitorData_.empty()) {
+    clientObj["visitorData"] = visitorData_;
+  }
+
+  json payload = {
+      {"context", {{"client", clientObj}}},
+      {"videoId", videoId},
+      {"playlistId", "RDAMVM" + videoId},
+      {"isAudioOnly", true}
+  };
+
+  std::string resp = postInnerTube("next", payload.dump(), "https://music.youtube.com",
+                                   kClientProfiles[4].userAgent, true);
+  if (resp.empty()) return false;
+
+  try {
+    auto j = json::parse(resp);
+    std::vector<std::string> seenIds;
+    seenIds.push_back(videoId);
+
+    auto extractPanelTrack = [&](const json& r) {
+      if (outTracks.size() >= limit || !r.is_object()) return;
+      std::string vid = r.value("videoId", "");
+      if (vid.size() != 11) return;
+      for (const auto& seen : seenIds) {
+        if (seen == vid) return;
+      }
+
+      YtTrack t;
+      t.id = vid;
+      if (r.contains("title")) {
+        t.title = extractTextNode(r["title"]);
+      }
+      if (t.title.empty()) return;
+
+      const json* byline = nullptr;
+      if (r.contains("longBylineText")) byline = &r["longBylineText"];
+      else if (r.contains("shortBylineText")) byline = &r["shortBylineText"];
+      if (byline && byline->is_object() && byline->contains("runs") && (*byline)["runs"].is_array()) {
+        for (const auto& run : (*byline)["runs"]) {
+          std::string txt = run.value("text", "");
+          if (txt.find("•") != std::string::npos) break;
+          t.artist += txt;
+        }
+        size_t first = t.artist.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos) {
+          t.artist.clear();
+        } else {
+          size_t last = t.artist.find_last_not_of(" \t\r\n");
+          t.artist = t.artist.substr(first, last - first + 1);
+        }
+      }
+
+      if (r.contains("lengthText")) {
+        t.durationStr = extractTextNode(r["lengthText"]);
+        t.durationMs = parseDurationToMs(t.durationStr);
+      }
+
+      if (r.contains("thumbnail") && r["thumbnail"].contains("thumbnails") &&
+          r["thumbnail"]["thumbnails"].is_array() && !r["thumbnail"]["thumbnails"].empty()) {
+        const auto& thumbs = r["thumbnail"]["thumbnails"];
+        t.imageUrl = swui::upgradeThumbnailUrl(thumbs.back().value("url", ""), 360);
+      }
+
+      seenIds.push_back(vid);
+      outTracks.push_back(std::move(t));
+    };
+
+    std::function<void(const json&, int)> walk = [&](const json& node, int depth) {
+      if (depth > 22 || outTracks.size() >= limit) return;
+      if (node.is_object()) {
+        if (node.contains("playlistPanelVideoWrapperRenderer") &&
+            node["playlistPanelVideoWrapperRenderer"].is_object()) {
+          const auto& wrapper = node["playlistPanelVideoWrapperRenderer"];
+          if (wrapper.contains("primaryRenderer") &&
+              wrapper["primaryRenderer"].contains("playlistPanelVideoRenderer")) {
+            extractPanelTrack(wrapper["primaryRenderer"]["playlistPanelVideoRenderer"]);
+          }
+          return;
+        }
+        if (node.contains("playlistPanelVideoRenderer") &&
+            node["playlistPanelVideoRenderer"].is_object()) {
+          extractPanelTrack(node["playlistPanelVideoRenderer"]);
+          return;
+        }
+        for (auto it = node.begin(); it != node.end(); ++it) {
+          if (it.key() == "trackingParams") continue;
+          walk(it.value(), depth + 1);
+        }
+      } else if (node.is_array()) {
+        for (const auto& elem : node) {
+          walk(elem, depth + 1);
+        }
+      }
+    };
+
+    walk(j, 0);
+    nxlog::pushf("getRadioTracks: loaded %zu related tracks for '%s'", outTracks.size(), videoId.c_str());
+    return !outTracks.empty();
+  } catch (const std::exception& e) {
+    nxlog::pushf("getRadioTracks parse error: %s", e.what());
+    return false;
+  }
 }
 
 } // namespace switube

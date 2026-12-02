@@ -94,6 +94,7 @@ const std::unordered_map<std::string, std::pair<const char*, const char*>> kTran
     {"now_playing.lyrics_synced_badge", {"Letra sincronizada", "Synced lyrics"}},
     {"now_playing.lyrics_plain_badge", {"Letra (texto plano)", "Lyrics (plain text)"}},
     {"now_playing.lyrics_close", {"Controles", "Controls"}},
+    {"now_playing.screen_off", {"Apagar pantalla", "Screen off"}},
     {"now_playing.device", {"Switch Audio (48 kHz)", "Switch Audio (48 kHz)"}},
     {"now_playing.queue", {"Cola", "Queue"}},
     {"now_playing.seek_back", {"Retroceder 10s", "Rewind 10s"}},
@@ -146,7 +147,7 @@ const std::unordered_map<std::string, std::pair<const char*, const char*>> kTran
     {"settings.language_desc", {"Selecciona el idioma preferido para la interfaz y recomendaciones", "Select preferred language for interface and recommendations"}},
     {"settings.lang_es", {"Español", "Spanish"}},
     {"settings.lang_en", {"English", "English"}},
-    {"settings.about_title", {"Switube v0.2.2", "Switube v0.2.2"}},
+    {"settings.about_title", {"Switube v0.2.3", "Switube v0.2.3"}},
     {"settings.about_desc", {
         "Cliente nativo de YouTube Music para Nintendo Switch.\n"
         "Soporte nativo para carruseles, búsquedas, perfiles de artista, descargas offline y audio Opus 48 kHz.\n"
@@ -163,6 +164,26 @@ const std::unordered_map<std::string, std::pair<const char*, const char*>> kTran
     {"settings.check_updates_btn", {"Buscar actualizaciones", "Check for updates"}},
     {"settings.checking_updates", {"Buscando...", "Checking..."}},
     {"settings.view_changelog_btn", {"Ver historial de cambios", "View changelog"}},
+    {"settings.screen_header", {"Pantalla y Batería", "Screen & Battery"}},
+    {"settings.screen_desc", {"Apagado automático o manual de pantalla mientras escuchas música", "Automatic or manual screen off while listening to music"}},
+    {"settings.screen_timeout_label", {"Apagado de retroiluminación", "Backlight timeout"}},
+    {"settings.screen_manual", {"Manual", "Manual"}},
+    {"settings.screen_15s", {"15 s", "15s"}},
+    {"settings.screen_30s", {"30 s", "30s"}},
+    {"settings.screen_1m", {"1 min", "1 min"}},
+    {"settings.screen_2m", {"2 min", "2 min"}},
+    {"settings.screen_style_label", {"Modo de pantalla apagada", "Screen-off mode"}},
+    {"settings.screen_style_aod", {"Negra con info (AOD)", "Black with info (AOD)"}},
+    {"settings.screen_style_off", {"Luz apagada del todo", "Backlight completely off"}},
+    {"settings.screen_safety_label", {"Seguro anti-quemado (apagado total tras AOD)", "Burn-in guard (full off after AOD)"}},
+    {"settings.screen_safety_off", {"Desactivado", "Off"}},
+    {"settings.screen_safety_5m", {"5 min", "5 min"}},
+    {"settings.screen_safety_15m", {"15 min", "15 min"}},
+    {"settings.screen_safety_30m", {"30 min", "30 min"}},
+    {"settings.screen_hint_oled", {"Switch OLED detectada: AOD usa negro puro, Macro-Shift entre zonas y brillo tenue.", "Switch OLED detected: AOD uses pure black, Macro-Shift across zones, and dim brightness."}},
+    {"settings.screen_hint_lcd", {"Switch LCD detectada (Normal/Lite): AOD atenúa el brillo al 5% para ahorrar batería real.", "Switch LCD detected (Normal/Lite): AOD dims backlight to 5% for real battery savings."}},
+    {"aod.unlock", {"Desbloquear", "Unlock"}},
+    {"aod.hint_controls", {"Y: Play/Pausa  |  L/R: Pista  |  B: Desbloquear  |  Doble toque si está apagada", "Y: Play/Pause  |  L/R: Track  |  B: Unlock  |  Double-tap when off"}},
 
     // Auto-Updater
     {"update.unknown_path", {"Ruta de instalación desconocida", "Unknown install path"}},

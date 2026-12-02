@@ -2,6 +2,7 @@
 
 #include "switube/ipc_protocol.h"
 
+#include <atomic>
 #include <cstdio>
 
 namespace switube::phase2::ipc_self_test {
@@ -12,6 +13,8 @@ constexpr const char* ResultPath =
 
 alignas(0x1000) uint8_t threadStack[0x4000];
 Thread thread{};
+bool threadActive = false;
+std::atomic<bool> threadDone{false};
 
 void writeResult(const char* stage, Result result) {
   uint64_t processId = 0;
@@ -31,23 +34,47 @@ void run(void*) {
   Result result = smGetService(&service, SWITUBE_IPC_SERVICE_NAME);
   if (R_FAILED(result)) {
     writeResult("sm-get", result);
+    threadDone.store(true, std::memory_order_release);
     return;
   }
 
   result = serviceDispatch(&service, SwitubeIpcCommand_Ping);
   serviceClose(&service);
   writeResult(R_SUCCEEDED(result) ? "pass-v043" : "ping-v043", result);
+  threadDone.store(true, std::memory_order_release);
 }
 
 }  // namespace
 
 Result start() {
   writeResult("pending", 0);
+  threadDone.store(false, std::memory_order_release);
   Result result = threadCreate(&thread, run, nullptr, threadStack,
-                               sizeof(threadStack), 49, 3);
-  if (R_SUCCEEDED(result)) result = threadStart(&thread);
+                               sizeof(threadStack), 53, 3);
+  if (R_SUCCEEDED(result)) {
+    result = threadStart(&thread);
+    if (R_SUCCEEDED(result)) {
+      threadActive = true;
+    } else {
+      threadClose(&thread);
+    }
+  }
   if (R_FAILED(result)) writeResult("thread", result);
   return result;
+}
+
+void reapIfDone() {
+  if (!threadActive || !threadDone.load(std::memory_order_acquire)) return;
+  threadWaitForExit(&thread);
+  threadClose(&thread);
+  threadActive = false;
+}
+
+void stop() {
+  if (!threadActive) return;
+  threadWaitForExit(&thread);
+  threadClose(&thread);
+  threadActive = false;
 }
 
 }  // namespace switube::phase2::ipc_self_test

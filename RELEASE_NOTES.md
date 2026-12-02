@@ -1,3 +1,39 @@
+# 🚀 Switube v0.2.3 — Modo AOD y Ahorro de Pantalla, Radio Automática en Sencillos, Auto-Resync de Letras y Estabilidad al Cambiar de Juego
+
+Esta actualización **v0.2.3** incorpora un sistema completo de **Ahorro de Pantalla / Always-On Display (AOD)** con protección anti-quemado, reproducción continua estilo **Radio (`RDAMVM`)** al reproducir canciones individuales, **re-enganche automático de scroll en Letras** inspirado en BitChord, mejoras de resiliencia en streaming y una corrección crítica en el **Overlay + Sysmodule** al cambiar de juego en segundo plano.
+
+---
+
+## ✨ Novedades de la Versión 0.2.3
+
+### 🌙 Pantalla y Batería: Modo AOD y Apagado de Retroiluminación (`Switube.nro`)
+- **Nueva sección *Pantalla y Batería* en Ajustes + botón *Apagar pantalla* en *En reproducción*:**
+  - **Apagado automático por inactividad:** Opciones `Manual`, `15 s`, `30 s`, `1 min` y `2 min` mientras suena música (ignora el drift estático de los Joy-Con, no se reinicia durante la carga entre pistas y se inhibe automáticamente mientras la vista de **Letras** está abierta).
+  - **Dos modos de pantalla apagada:**
+    - **Negra con info (AOD):** Fondo negro puro para paneles OLED (con brillo mínimo en Switch OLED y atenuación al `5%` en Switch Normal/Lite), reloj de pista, controles rápidos (`Anterior`, `Play/Pausa`, `Siguiente`, `Desbloquear`) y **Macro-Shift** automático entre 6 zonas sin solapamiento cada 40 s.
+    - **Luz apagada del todo:** Apaga por completo la retroiluminación en modo portátil conservando controles físicos (`Y`, `L`/`R`, `ZL`/`ZR`) y despertar con `B`/`A`/`X` o **doble toque** en pantalla.
+  - **Seguro anti-quemado configurable:** Apagado total automático tras `5 min`, `15 min` (por defecto) o `30 min` en AOD sin interacción (o `Desactivado`). Configuración persistente en `/config/Switube/screen_settings.json`.
+
+### 📻 Radio Automática en Sencillos y Resiliencia de Streaming
+- **Autoplay / Radio (`RDAMVM`) en pistas individuales:** Al reproducir una canción suelta o un *single* desde *Buscar*, *Inicio* o vista de sencillo, Switube genera automáticamente una cola de pistas relacionadas en YouTube Music para continuar reproduciendo música afín al terminar en vez de repetir la misma pista.
+- **Streaming por bloques reforzado y auto-recuperación (`YtAudioPlayer` + `YtEngine`):**
+  - Reutilización de conexión `CURL*` (HTTP Keep-Alive) entre fragmentos y descarte seguro de cuerpos HTTP de error (`403`/`429`/`5xx`) para evitar corrupción del buffer de audio, con reintentos y backoff exponencial.
+  - Detección estricta de fin real de canción (`contentLength`, respaldo de duración y protección contra `PTS` negativo) y **re-resolución automática** de URL con reanudación en el segundo exacto ante cortes prematuros de red.
+
+### 🎤 Letras Sincronizadas con Auto-Resync Inteligente (Estilo BitChord)
+- **Seguimiento automático tras scroll manual:** Al desplazarte por la letra con pantalla táctil o mando, el auto-scroll se pausa temporalmente para dejarte leer y **vuelve a sincronizarse solo** sin necesidad de salir a *Controles*:
+  - Re-enganche rápido en **`600 ms`** al pulsar/tocar un verso para saltar a ese tiempo o al detener el scroll táctil con la línea activa en pantalla (`2.5 s` con mando).
+  - Re-enganche tras **`5 segundos`** de inactividad cuando estás leyendo lejos de la frase actual (mientras la canción está en reproducción; en pausa permanece fija).
+  - Sincronización inmediata al adelantar/retroceder con **`ZL` / `ZR`** (`±10 s`) y entrada directa en la línea actual al pulsar *Abajo* desde **Controles**.
+
+### 🛡️ Estabilidad del Overlay y Sysmodule al Cambiar de Juego (`Switube.ovl` `v0.2.3-lite1` + `exefs.nsp`)
+- **Fix de pantalla negra al cambiar de juego con música en segundo plano:**
+  - Eliminadas las **3 sesiones `bsd:u`** innecesarias del proceso `switube-background` (`0` sesiones de sockets ocupadas) y reducidas las sesiones `fsp-srv` a `2`, evitando bloquear el arranque de juegos que inicializan red en su pantalla inicial.
+  - Desactivada la apertura de una **segunda sesión `audout:u`** en el overlay (`ult::Audio` deshabilitado manteniendo respuesta háptica) y añadida liberación automática de `audout` (`NXAudioSink::release()`) al pausar o detener el audio.
+  - Eliminado el polling cada `200 ms` de `requestForeground` sobre `pm:dmnt` y `hid:sys`, ajustadas las prioridades cooperativas en el Core 3 (`52` / `53` / `50`) y suprimidas lecturas redundantes en la microSD.
+
+---
+
 # 🚀 Switube v0.2.2 — Letras Sincronizadas en Tiempo Real, Clientes InnerTube Actualizados y Pulido UI
 
 Esta actualización **v0.2.2** integra letras sincronizadas en vivo dentro de *En reproducción*, actualiza los clientes InnerTube y el emparejamiento de cabeceras `googlevideo` tomando referencia de BitChord, refuerza la validación de descargas/actualizaciones y pule la interfaz de usuario.

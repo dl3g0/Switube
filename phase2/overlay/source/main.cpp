@@ -20,19 +20,20 @@
 namespace {
 
 #ifdef Switube_LIGHTWEIGHT_OVERLAY
-constexpr const char* OverlayVersion = "v0.2.2-lite1";
+constexpr const char* OverlayVersion = "v0.2.3-lite1";
 #else
-constexpr const char* OverlayVersion = "v0.2.2";
+constexpr const char* OverlayVersion = "v0.2.3";
 #endif
 
 constexpr uint64_t SwitubeProgramId = UINT64_C(0x4200000000535755);
 constexpr const char* ReadyPath =
     "sdmc:/config/Switube/background-ready.log";
+#ifndef Switube_LIGHTWEIGHT_OVERLAY
 constexpr const char* ArtworkUrlPath =
     "sdmc:/config/Switube/current-artwork-url";
+#endif
 constexpr auto RefreshInterval = std::chrono::milliseconds(500);
 constexpr auto BrowseRefreshInterval = std::chrono::milliseconds(200);
-constexpr auto InputClaimInterval = std::chrono::milliseconds(200);
 constexpr unsigned AutomaticLaunchAttempts = 4;
 constexpr auto StartupReadinessTimeout = std::chrono::seconds(6);
 constexpr auto StartupRelaunchDelay = std::chrono::milliseconds(750);
@@ -58,14 +59,12 @@ unsigned automaticLaunchAttempt = 0;
 std::chrono::steady_clock::time_point nextAutomaticLaunch{};
 uint64_t automaticObservedPid = 0;
 std::chrono::steady_clock::time_point automaticObservedAt{};
-std::chrono::steady_clock::time_point nextInputClaim{};
 std::chrono::steady_clock::time_point nextServiceSupervision{};
 
-void claimExclusiveInput(bool force = false) {
-  const auto now = std::chrono::steady_clock::now();
-  if (!force && now < nextInputClaim) return;
-  tsl::hlp::requestForeground(true, false);
-  nextInputClaim = now + InputClaimInterval;
+void claimExclusiveInput(bool = false) {
+  // libultrahand manages requestForeground(true/false) natively on show/hide.
+  // Polling requestForeground every 200ms floods pm:dmnt + hid:sys (~180 IPC/s)
+  // and can race with HOME / application switches, leaving game input disabled.
 }
 
 std::string readLastLine(const char* path, const char* unavailable) {
@@ -86,6 +85,7 @@ std::string readLastLine(const char* path, const char* unavailable) {
   return value;
 }
 
+#ifndef Switube_LIGHTWEIGHT_OVERLAY
 std::string readTextFile(const char* path, size_t maximum = 1024) {
   FILE* file = std::fopen(path, "rb");
   if (!file) return {};
@@ -100,6 +100,7 @@ std::string readTextFile(const char* path, size_t maximum = 1024) {
     value.pop_back();
   return value;
 }
+#endif
 
 std::string resultText(Result result) {
   if (result == KERNELRESULT(OutOfResource))
@@ -192,19 +193,19 @@ void refreshServiceState(bool updateFeedback = true) {
 
   if (connectedPid != 0 && connectedPid != pid) disconnectIpc();
   runningPid = pid;
-  readyText = readLastLine(ReadyPath, "Esperando verificación...");
-  if (!internalIpcIsReady(pid)) {
-    disconnectIpc();
-    connectionState = ConnectionState::Starting;
-    serviceText = "Iniciando";
-    if (updateFeedback) feedbackText = readyText;
-    return;
-  }
 
-  // Atmosphere can defer GetService while a service is absent. The readiness
-  // marker contains this process's PID and is written only after an internal
-  // Ping succeeds, so this call cannot freeze the Ultrahand host.
   if (!switubeIpcIsActive()) {
+    readyText = readLastLine(ReadyPath, "Esperando verificación...");
+    if (!internalIpcIsReady(pid)) {
+      connectionState = ConnectionState::Starting;
+      serviceText = "Iniciando";
+      if (updateFeedback) feedbackText = readyText;
+      return;
+    }
+
+    // Atmosphere can defer GetService while a service is absent. The readiness
+    // marker contains this process's PID and is written only after an internal
+    // Ping succeeds, so this call cannot freeze the Ultrahand host.
     const Result connectResult = switubeIpcInitialize();
     if (R_FAILED(connectResult)) {
       connectionState = ConnectionState::Failed;
@@ -487,6 +488,7 @@ class PlayerElement final : public tsl::elm::Element {
   }
 
   void sync() {
+#ifndef Switube_LIGHTWEIGHT_OVERLAY
     const std::string next = readTextFile(ArtworkUrlPath);
     if (next != artworkUrl) artworkUrl = next;
 
@@ -499,6 +501,7 @@ class PlayerElement final : public tsl::elm::Element {
         !artworkUrl.empty()) {
       switube::artwork::request(artworkUrl, ArtSize);
     }
+#endif
   }
 
   bool onClick(u64 keys) override {
@@ -506,14 +509,14 @@ class PlayerElement final : public tsl::elm::Element {
       if (focus == 6) {
         focus = lastControlFocus;
         consumedDirMask = HidNpadButton_AnyUp;
-        triggerNavigationFeedback();
+        triggerRumbleClickFeedback();
         return true;
       }
       if (focus < 5) {
         lastControlFocus = focus;
         focus = 5;
         consumedDirMask = HidNpadButton_AnyUp;
-        triggerNavigationFeedback();
+        triggerRumbleClickFeedback();
         return true;
       }
       consumedDirMask = 0;
@@ -523,14 +526,14 @@ class PlayerElement final : public tsl::elm::Element {
       if (focus == 5) {
         focus = lastControlFocus;
         consumedDirMask = HidNpadButton_AnyDown;
-        triggerNavigationFeedback();
+        triggerRumbleClickFeedback();
         return true;
       }
       if (focus < 5) {
         lastControlFocus = focus;
         focus = 6;
         consumedDirMask = HidNpadButton_AnyDown;
-        triggerNavigationFeedback();
+        triggerRumbleClickFeedback();
         return true;
       }
       consumedDirMask = 0;
@@ -541,14 +544,14 @@ class PlayerElement final : public tsl::elm::Element {
         seekBy(-10000);
         holdStartNs = lastRepeatNs = ult::nowNs();
         consumedDirMask = HidNpadButton_AnyLeft;
-        triggerNavigationFeedback();
+        triggerRumbleClickFeedback();
         return true;
       }
       if (keys & HidNpadButton_AnyRight) {
         seekBy(10000);
         holdStartNs = lastRepeatNs = ult::nowNs();
         consumedDirMask = HidNpadButton_AnyRight;
-        triggerNavigationFeedback();
+        triggerRumbleClickFeedback();
         return true;
       }
     } else if (focus == 6) {
@@ -556,14 +559,14 @@ class PlayerElement final : public tsl::elm::Element {
         changeVolume(-50);
         holdStartNs = lastRepeatNs = ult::nowNs();
         consumedDirMask = HidNpadButton_AnyLeft;
-        triggerNavigationFeedback();
+        triggerRumbleClickFeedback();
         return true;
       }
       if (keys & HidNpadButton_AnyRight) {
         changeVolume(50);
         holdStartNs = lastRepeatNs = ult::nowNs();
         consumedDirMask = HidNpadButton_AnyRight;
-        triggerNavigationFeedback();
+        triggerRumbleClickFeedback();
         return true;
       }
     } else {
@@ -571,7 +574,7 @@ class PlayerElement final : public tsl::elm::Element {
         if (focus > 0) {
           --focus;
           lastControlFocus = focus;
-          triggerNavigationFeedback();
+          triggerRumbleClickFeedback();
         } else {
           shakeHighlight(tsl::FocusDirection::Left);
         }
@@ -582,7 +585,7 @@ class PlayerElement final : public tsl::elm::Element {
         if (focus < 4) {
           ++focus;
           lastControlFocus = focus;
-          triggerNavigationFeedback();
+          triggerRumbleClickFeedback();
         } else {
           shakeHighlight(tsl::FocusDirection::Right);
         }
@@ -592,17 +595,17 @@ class PlayerElement final : public tsl::elm::Element {
     }
     if (keys & HidNpadButton_A) {
       activate(focus < 5 ? focus : 2);
-      triggerEnterFeedback();
+      triggerRumbleClickFeedback();
       return true;
     }
     if (keys & HidNpadButton_X) {
       toggleRepeat();
-      triggerEnterFeedback();
+      triggerRumbleClickFeedback();
       return true;
     }
     if (keys & HidNpadButton_Y) {
       toggleShuffle();
-      triggerEnterFeedback();
+      triggerRumbleClickFeedback();
       return true;
     }
     return false;
@@ -627,7 +630,7 @@ class PlayerElement final : public tsl::elm::Element {
             seekBy(dir * 10000);
           else
             changeVolume(dir * 50);
-          triggerNavigationFeedback();
+          triggerRumbleClickFeedback();
         }
       }
       return true;
@@ -672,7 +675,7 @@ class PlayerElement final : public tsl::elm::Element {
                             [target] { return switubeIpcSeek(target); })) {
           currentStatus.position_ms = target;
         }
-        triggerNavigationFeedback();
+        triggerRumbleClickFeedback();
       }
       return true;
     }
@@ -693,7 +696,7 @@ class PlayerElement final : public tsl::elm::Element {
                             [value] { return switubeIpcSetVolume(value); })) {
           currentStatus.volume_permille = value;
         }
-        triggerNavigationFeedback();
+        triggerRumbleClickFeedback();
       }
       return true;
     }
@@ -707,7 +710,7 @@ class PlayerElement final : public tsl::elm::Element {
           lastControlFocus = index;
           if (event == tsl::elm::TouchEvent::Release) {
             activate(index);
-            triggerEnterFeedback();
+            triggerRumbleClickFeedback();
           }
           return true;
         }
@@ -1205,33 +1208,33 @@ class SearchKeyboardElement final : public tsl::elm::Element {
     if (keys & HidNpadButton_AnyUp) {
       if (row > 0) --row;
       clampColumn();
-      triggerNavigationFeedback();
+      triggerRumbleClickFeedback();
       return true;
     }
     if (keys & HidNpadButton_AnyDown) {
       if (row + 1 < static_cast<int>(Rows.size())) ++row;
       clampColumn();
-      triggerNavigationFeedback();
+      triggerRumbleClickFeedback();
       return true;
     }
     if (keys & HidNpadButton_AnyLeft) {
       if (column > 0) --column;
-      triggerNavigationFeedback();
+      triggerRumbleClickFeedback();
       return true;
     }
     if (keys & HidNpadButton_AnyRight) {
       if (column + 1 < static_cast<int>(Rows[row].size())) ++column;
-      triggerNavigationFeedback();
+      triggerRumbleClickFeedback();
       return true;
     }
     if (keys & HidNpadButton_X) {
       if (!query.empty()) query.pop_back();
-      triggerNavigationFeedback();
+      triggerRumbleClickFeedback();
       return true;
     }
     if (keys & HidNpadButton_A) {
       activate(Rows[row][column]);
-      triggerEnterFeedback();
+      triggerRumbleClickFeedback();
       return true;
     }
     return false;
@@ -1548,6 +1551,13 @@ class MainGui final : public tsl::Gui {
 class SwitubeOverlay final : public tsl::Overlay {
  public:
   void initServices() override {
+    // Never claim a second audout:u session for UI clicks: Horizon OS only
+    // allows ~2 concurrent audout:u sessions system-wide, and holding #1 in
+    // switube-background + #2 in nx-ovlloader starves newly launched games!
+    ult::useSoundEffects = false;
+    ult::Audio::setEnabled(false);
+    ult::Audio::exit();
+
     refreshServiceState(false);
     if (connectionState != ConnectionState::Connected &&
         connectionState != ConnectionState::Incompatible) {
@@ -1557,19 +1567,24 @@ class SwitubeOverlay final : public tsl::Overlay {
   }
 
   void exitServices() override {
+    ult::Audio::exit();
     switube::artwork::shutdown();
     disconnectIpc();
   }
 
   void onHide() override {
     // The playback engine is a separate Atmosphere process and continues
-    // normally. Release every overlay-owned worker, BSD session, and IPC
+    // normally. Release every overlay-owned worker, audio, BSD session, and IPC
     // handle before Ultrahand returns to the game or HOME menu.
+    tsl::hlp::requestForeground(false);
+    ult::Audio::exit();
     switube::artwork::shutdown();
     disconnectIpc();
   }
 
   void onShow() override {
+    ult::useSoundEffects = false;
+    ult::Audio::setEnabled(false);
     refreshServiceState(false);
     if (connectionState != ConnectionState::Connected &&
         connectionState != ConnectionState::Incompatible) {

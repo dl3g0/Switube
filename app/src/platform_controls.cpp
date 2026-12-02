@@ -1,5 +1,6 @@
 #include "platform_controls.hpp"
 
+#include <algorithm>
 #include "NXConsoleLog.h"
 
 #ifdef __SWITCH__
@@ -12,6 +13,10 @@ bool initialized = false;
 bool backlightAvailable = false;
 bool appletBacklightAvailable = false;
 bool screenOff = false;
+bool hasSavedBrightness = false;
+float savedBrightness = 0.5f;
+bool modelProbed = false;
+SwitchModel cachedModel = SwitchModel::Unknown;
 }  // namespace
 
 void initialize() {
@@ -41,40 +46,107 @@ void preventSleep(bool enable) {
 #endif
 }
 
-bool toggleScreenOff() {
-  initialize();
+SwitchModel getSwitchModel() {
+  if (modelProbed) return cachedModel;
+  modelProbed = true;
 #ifdef __SWITCH__
-  if (!backlightAvailable && !appletBacklightAvailable) return false;
-  const bool target = !screenOff;
-  // Keep Horizon from dimming or suspending playback while Switube has
-  // deliberately blanked the built-in panel.
-  appletSetMediaPlaybackState(target);
-  const Result result = backlightAvailable
-                            ? (target ? lblSwitchBacklightOff(250000000ULL)
-                                      : lblSwitchBacklightOn(250000000ULL))
-                            : appletSetLcdBacklightOffEnabled(target);
-  if (R_FAILED(result)) {
-    if (target) appletSetMediaPlaybackState(false);
-    nxlog::pushf("Backlight %s failed: 0x%x", target ? "off" : "on",
-                 result);
-    return false;
+  SetSysProductModel model = SetSysProductModel_Invalid;
+  if (R_SUCCEEDED(setsysGetProductModel(&model))) {
+    switch (model) {
+      case SetSysProductModel_Aula:
+        cachedModel = SwitchModel::Oled;
+        break;
+      case SetSysProductModel_Hoag:
+        cachedModel = SwitchModel::Lite;
+        break;
+      case SetSysProductModel_Nx:
+      case SetSysProductModel_Copper:
+      case SetSysProductModel_Iowa:
+      case SetSysProductModel_Calcio:
+        cachedModel = SwitchModel::Normal;
+        break;
+      default:
+        cachedModel = SwitchModel::Unknown;
+        break;
+    }
   }
-  screenOff = target;
-  nxlog::pushf("Backlight switched %s", screenOff ? "off" : "on");
-  return true;
+#endif
+  return cachedModel;
+}
+
+bool isDockedMode() {
+#ifdef __SWITCH__
+  return appletGetOperationMode() != AppletOperationMode_Handheld;
 #else
   return false;
 #endif
 }
 
+bool setBacklightOff(bool off) {
+  initialize();
+#ifdef __SWITCH__
+  if (off && isDockedMode()) return false;
+  if (screenOff == off) return true;
+  if (!backlightAvailable && !appletBacklightAvailable) return false;
+
+  const Result result = backlightAvailable
+                            ? (off ? lblSwitchBacklightOff(250000000ULL)
+                                   : lblSwitchBacklightOn(250000000ULL))
+                            : appletSetLcdBacklightOffEnabled(off);
+  if (R_FAILED(result)) {
+    nxlog::pushf("Backlight %s failed: 0x%x", off ? "off" : "on", result);
+    return false;
+  }
+  screenOff = off;
+  nxlog::pushf("Backlight switched %s", screenOff ? "off" : "on");
+  return true;
+#else
+  screenOff = off;
+  return false;
+#endif
+}
+
+bool isBacklightOff() { return screenOff; }
+
+bool toggleScreenOff() {
+  return setBacklightOff(!screenOff);
+}
+
 bool isScreenOff() { return screenOff; }
+
+void pushDimmedBrightness(float targetBrightness) {
+  initialize();
+#ifdef __SWITCH__
+  if (!backlightAvailable || isDockedMode()) return;
+  if (!hasSavedBrightness) {
+    float cur = 0.5f;
+    if (R_SUCCEEDED(lblGetCurrentBrightnessSetting(&cur))) {
+      savedBrightness = std::clamp(cur, 0.0f, 1.0f);
+      hasSavedBrightness = true;
+    }
+  }
+  float clampedTarget = std::clamp(targetBrightness, 0.03f, 1.0f);
+  float applied = hasSavedBrightness ? std::min(savedBrightness, clampedTarget) : clampedTarget;
+  lblSetCurrentBrightnessSetting(applied);
+#endif
+}
+
+void restoreBrightness() {
+#ifdef __SWITCH__
+  if (!hasSavedBrightness || !backlightAvailable) return;
+  lblSetCurrentBrightnessSetting(savedBrightness);
+  hasSavedBrightness = false;
+#endif
+}
 
 void shutdown() {
   if (!initialized) return;
+  restoreBrightness();
 #ifdef __SWITCH__
-  if (backlightAvailable && screenOff) lblSwitchBacklightOn(0);
-  if (appletBacklightAvailable && screenOff)
-    appletSetLcdBacklightOffEnabled(false);
+  if (screenOff) {
+    if (backlightAvailable) lblSwitchBacklightOn(0);
+    else if (appletBacklightAvailable) appletSetLcdBacklightOffEnabled(false);
+  }
   appletSetMediaPlaybackState(false);
   if (backlightAvailable) lblExit();
 #endif

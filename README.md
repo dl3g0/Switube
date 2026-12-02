@@ -54,14 +54,16 @@ Switube está compuesto por dos módulos diseñados para funcionar tanto de form
   - Las pistas se almacenan en `/config/Switube/downloads/` junto con su índice de metadatos (`downloads.json`), listas para reproducirse al instante tanto en la app como desde el overlay.
 - **Interfaz Obsidiana/Carmesí, Reproducción Dual, Letras en Vivo y MiniPlayer Flotante:**
   - Barra lateral translúcida redondeada, *MiniPlayer* flotante tipo cristal con barra de progreso en vivo, y vista *En Reproducción* en card flotante con carátula HD ambiental, botón de *Me gusta* (`♥`/`♡`) y controles de **Aleatorio** y **Repetir** (`Off` / `Una` / `Todas`).
-  - **Letras sincronizadas en tiempo real** dentro de *En Reproducción* (`YouTube Music` + respaldo automático `LRCLIB`), con auto-scroll suave y salto directo al pulsar cualquier verso.
+  - **Radio automática en canciones individuales (`RDAMVM`):** Al reproducir una pista suelta o *single*, continúa automáticamente con canciones relacionadas al terminar.
+  - **Letras sincronizadas en tiempo real** dentro de *En Reproducción* (`YouTube Music` + respaldo automático `LRCLIB`), con salto directo al pulsar cualquier verso y **re-sincronización automática de scroll** tras desplazarte manualmente (`600 ms` / `5 s`, estilo BitChord).
+  - **Modo AOD y Ahorro de Pantalla:** Apagado manual o automático (`15 s` – `2 min`) con modo **Negra con info (AOD)** (negro puro OLED + rotación anti-quemado *Macro-Shift* + atenuación al `5%` en LCD), modo **Luz apagada del todo** (despertar por botón o doble toque) y seguro anti-quemado configurable.
   - Botones duales **En orden** / **Aleatorio** sincronizados con estado visual activo en playlists, álbumes, favoritos y descargas.
 - **Auto-Actualizador Integrado:** Comprueba nuevas versiones en GitHub Releases al iniciar o desde *Ajustes*, consulta el historial de cambios y descarga/instala el paquete `Switube-Complete-SD.zip` directamente desde la consola.
 - **Multilenguaje Automático:** Detección automática del idioma del sistema de la consola (**Español** / **Inglés**) con selector en vivo desde *Ajustes*.
 
 ### 🎮 Overlay y Motor en Segundo Plano (`Switube.ovl` + `exefs.nsp`)
 - **Música Mientras Juegas (Solo Descargas Offline):** Reproduce **exclusivamente tus canciones descargadas** en segundo plano sin salir de tu partida (sin streaming en línea para mantener el uso de System RAM al mínimo y total estabilidad con los juegos).
-- **Huella de Memoria Optimizada (~4 MB en RAM) y Sesión Continua:** El sysmodule (`0x4200000000535755`) utiliza un compilado a medida de **FFmpeg** (únicamente demuxers `matroska/webm`, `mov/mp4`, `ogg` y decodificadores `opus` y `aac`), un **hilo decodificador persistente** con pila estática para evitar fragmentación de memoria tras múltiples canciones, y adquiere `audout` bajo demanda solo cuando hay audio activo.
+- **Huella de Memoria Optimizada (~4 MB en RAM) y Cero Conflicto al Cambiar de Juego:** El sysmodule (`0x4200000000535755`) opera con **0 sesiones de red `bsd:u`**, utiliza un compilado a medida de **FFmpeg** (únicamente demuxers `matroska/webm`, `mov/mp4`, `ogg` y decodificadores `opus` y `aac`), un **hilo decodificador persistente** con pila estática y adquiere/libera `audout` dinámicamente solo mientras hay audio sonando.
 - **Navegación Completa en el Overlay:**
   - **En Reproducción:** Tarjeta interactiva con barra de progreso, controles de transporte (**Repetir**, **Anterior**, **Play/Pausa**, **Siguiente**, **Aleatorio**) y deslizador de volumen.
   - **Canciones Descargadas:** Acceso directo **`Reproducir aleatorio`**, reproducción en orden desde cualquier pista y filtro de búsqueda por nombre o artista sobre todas las pistas descargadas desde la app principal.
@@ -106,7 +108,8 @@ Switube está compuesto por dos módulos diseñados para funcionar tanto de form
 | **L / R** | Canción Anterior / Siguiente |
 | **ZL / ZR** | Bajar / Subir volumen |
 | **Pantalla Táctil** | Toque directo sobre tarjetas, botones, barra de progreso, versos sincronizados e íconos de descarga |
-| **Letras *(en En Reproducción)*** | Pulsa **Letras** para ver la letra junto a la carátula; **`A`** sobre una línea sincronizada salta a ese momento y **`B`** vuelve a los controles |
+| **Letras *(en En Reproducción)*** | Pulsa **Letras** para ver la letra junto a la carátula; **`A`** sobre una línea salta a ese momento, el scroll manual se re-engancha solo y **`B`** vuelve a los controles |
+| **Apagar pantalla / AOD** | Pulsa **Apagar pantalla** (o configura `15 s` – `2 min` en *Ajustes*); usa `Y` / `L` / `R` con pantalla apagada y **`B`** o **doble toque** para despertar |
 
 ### En el Overlay (`Switube.ovl` — Vista *En Reproducción*)
 
@@ -231,6 +234,7 @@ Todo se almacena dentro de <code>sdmc:/config/Switube/</code>:
 <ul>
   <li><b>Canciones offline:</b> <code>/config/Switube/downloads/</code></li>
   <li><b>Sesión vinculada (OAuth):</b> <code>/config/Switube/auth.json</code></li>
+  <li><b>Ajustes de pantalla / AOD:</b> <code>/config/Switube/screen_settings.json</code></li>
   <li><b>Registro de diagnóstico (log):</b> <code>/config/Switube/app.log</code></li>
 </ul>
 </details>
@@ -253,7 +257,6 @@ flowchart LR
     App <-->|"HTTPS (libcurl)"| YT
     App <-->|"Lectura / Escritura .opus"| SD
     Ovl <-->|"IPC (sm: switube)"| Sys
-    Sys <-->|"HTTPS (libcurl)"| YT
     Sys <-->|"Reproducción Offline"| SD
 ```
 

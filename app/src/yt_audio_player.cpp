@@ -51,12 +51,34 @@ struct BufferReader {
   }
 };
 
+struct ChunkWriteCtx {
+  BufferReader* reader = nullptr;
+  long httpStatus = 0;
+};
+
+size_t CurlHeaderStatus(char* buffer, size_t size, size_t nitems, void* userp) {
+  size_t total = size * nitems;
+  auto* ctx = static_cast<ChunkWriteCtx*>(userp);
+  if (total >= 7 && std::strncmp(buffer, "HTTP/", 5) == 0) {
+    const char* sp = static_cast<const char*>(std::memchr(buffer, ' ', total));
+    if (sp) {
+      ctx->httpStatus = std::strtol(sp + 1, nullptr, 10);
+    }
+  }
+  return total;
+}
+
 size_t CurlChunkWrite(void* contents, size_t size, size_t nmemb, void* userp) {
-  auto* reader = static_cast<BufferReader*>(userp);
+  auto* ctx = static_cast<ChunkWriteCtx*>(userp);
+  auto* reader = ctx->reader;
   if (reader->stopToken && reader->stopToken->load()) {
     return 0; // Aborta curl inmediatamente
   }
   size_t total = size * nmemb;
+  // Nunca contaminar el buffer de audio con páginas HTML/error (ej. HTTP 403/404/503)
+  if (ctx->httpStatus != 0 && ctx->httpStatus != 200 && ctx->httpStatus != 206) {
+    return total;
+  }
   {
     std::lock_guard<std::mutex> lock(reader->mutex);
     const auto* bytes = static_cast<const uint8_t*>(contents);
@@ -86,11 +108,11 @@ int AvioRead(void* opaque, uint8_t* buf, int buf_size) {
         return toRead;
       }
     }
-    if (!reader->isDownloading.load()) {
-      return AVERROR_EOF;
-    }
     if (reader->downloadFailed.load()) {
       return AVERROR(EIO);
+    }
+    if (!reader->isDownloading.load()) {
+      return AVERROR_EOF;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
   }
@@ -184,7 +206,7 @@ void YtAudioPlayer::ensureWorkerStarted() {
       this,
       s_audioDecoderStack,
       sizeof(s_audioDecoderStack),
-      49,
+      50,
       3);
   if (R_SUCCEEDED(rc)) {
     rc = threadStart(&nxWorkerThread_);
@@ -248,7 +270,8 @@ void YtAudioPlayer::play(const std::string& streamUrl,
                          uint32_t durationMs,
                          uint64_t contentLength,
                          const std::string& userAgent,
-                         const std::string& origin) {
+                         const std::string& origin,
+                         uint32_t initialSeekMs) {
   ensureWorkerStarted();
 
   uint64_t gen = 0;
@@ -265,9 +288,9 @@ void YtAudioPlayer::play(const std::string& streamUrl,
 
     isPaused_ = false;
     isPlaying_ = true;
-    currentPositionMs_ = 0;
+    currentPositionMs_ = initialSeekMs;
     durationMs_ = durationMs;
-    seekTargetMs_.store(-1);
+    seekTargetMs_.store(initialSeekMs > 0 ? static_cast<int64_t>(initialSeekMs) : -1);
     gen = ++currentGeneration_;
   }
 
@@ -351,13 +374,35 @@ void YtAudioPlayer::workerLoop() {
     }
 
     bool shouldAdvance = runDecodeSession(job, pcmOut);
-    if (shouldAdvance && !job.stopToken->load() && job.generation == currentGeneration_.load()) {
-      std::function<void()> cb;
+    {
+      bool pendingNext = false;
       {
-        std::lock_guard<std::mutex> lock(controlMutex_);
-        cb = onComplete_;
+        std::lock_guard<std::mutex> lock(jobMutex_);
+        pendingNext = hasPendingJob_ || workerStop_;
       }
-      if (cb) cb();
+      if (!pendingNext && !shouldAdvance) {
+        std::lock_guard<std::mutex> lock(sinkMutex_);
+        if (sink_) sink_->release();
+      }
+    }
+    if (!job.stopToken->load() && job.generation == currentGeneration_.load()) {
+      if (shouldAdvance) {
+        std::function<void()> cb;
+        {
+          std::lock_guard<std::mutex> lock(controlMutex_);
+          cb = onComplete_;
+        }
+        if (cb) cb();
+      } else {
+        uint32_t failedAtMs = currentPositionMs_.load();
+        isPlaying_ = false;
+        std::function<void(uint32_t)> errCb;
+        {
+          std::lock_guard<std::mutex> lock(controlMutex_);
+          errCb = onPrematureEnd_;
+        }
+        if (errCb) errCb(failedAtMs);
+      }
     }
   }
 }
@@ -428,22 +473,27 @@ bool YtAudioPlayer::runDecodeSession(const PlayJob& job, std::vector<uint8_t>& p
     resolveStreamHeadersForUrl(url, streamUa, streamOrigin);
   }
   launchWorkerWithStack([reader, url, stopToken, contentLength, streamUa, streamOrigin]() {
-    constexpr size_t CHUNK_SIZE = 512 * 1024; // 512 KiB por fragmento
+    constexpr size_t kChunkBytes = 512 * 1024; // 512 KiB por fragmento
     size_t offset = 0;
     int consecutiveFails = 0;
+    CURL* curl = curl_easy_init();
 
     while (!stopToken->load()) {
       if (contentLength > 0 && offset >= contentLength) {
         break;
       }
 
-      CURL* curl = curl_easy_init();
       if (!curl) {
-        reader->downloadFailed = true;
-        break;
+        curl = curl_easy_init();
+        if (!curl) {
+          reader->downloadFailed = true;
+          break;
+        }
+      } else {
+        curl_easy_reset(curl);
       }
 
-      size_t endByte = offset + CHUNK_SIZE - 1;
+      size_t endByte = offset + kChunkBytes - 1;
       if (contentLength > 0 && endByte >= contentLength) {
         endByte = contentLength - 1;
       }
@@ -460,6 +510,7 @@ bool YtAudioPlayer::runDecodeSession(const PlayJob& job, std::vector<uint8_t>& p
         headers = curl_slist_append(headers, refererHdr.c_str());
       }
 
+      ChunkWriteCtx writeCtx{reader.get(), 0};
       curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
       curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
       curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
@@ -472,8 +523,10 @@ bool YtAudioPlayer::runDecodeSession(const PlayJob& job, std::vector<uint8_t>& p
       curl_easy_setopt(curl, CURLOPT_TCP_NODELAY, 1L);
       curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
       curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+      curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, CurlHeaderStatus);
+      curl_easy_setopt(curl, CURLOPT_HEADERDATA, &writeCtx);
       curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, CurlChunkWrite);
-      curl_easy_setopt(curl, CURLOPT_WRITEDATA, reader.get());
+      curl_easy_setopt(curl, CURLOPT_WRITEDATA, &writeCtx);
       curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
       curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
 
@@ -488,7 +541,6 @@ bool YtAudioPlayer::runDecodeSession(const PlayJob& job, std::vector<uint8_t>& p
       curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpCode);
 
       curl_slist_free_all(headers);
-      curl_easy_cleanup(curl);
 
       if (stopToken->load()) {
         break;
@@ -504,18 +556,36 @@ bool YtAudioPlayer::runDecodeSession(const PlayJob& job, std::vector<uint8_t>& p
 
       if (httpCode == 416) {
         nxlog::pushf("YtAudioPlayer: HTTP 416 (end of stream at %zu bytes)", offset);
+        if (contentLength > 0 && offset + 1024 < contentLength) {
+          reader->downloadFailed = true;
+        }
         break;
       }
 
-      if (res == CURLE_OK) {
-        consecutiveFails = 0;
+      if (res == CURLE_OK && (httpCode == 206 || httpCode == 200)) {
         if (contentLength > 0 && offset >= contentLength) {
+          consecutiveFails = 0;
           break;
         }
         if (received == 0) {
-          break;
+          if (contentLength == 0) {
+            break;
+          }
+          // Transferencia incompleta de 0 bytes con contentLength pendiente -> reintentar
+          consecutiveFails++;
+          nxlog::pushf("YtAudioPlayer: empty 200/206 chunk (HTTP %ld, %zu/%llu, retry %d/5)",
+                       httpCode, offset, static_cast<unsigned long long>(contentLength), consecutiveFails);
+          if (consecutiveFails >= 5) {
+            reader->downloadFailed = true;
+            break;
+          }
+          curl_easy_cleanup(curl);
+          curl = nullptr;
+          std::this_thread::sleep_for(std::chrono::milliseconds(200 * consecutiveFails));
+          continue;
         }
-        if (httpCode == 200) {
+        consecutiveFails = 0;
+        if (httpCode == 200 && contentLength == 0) {
           break;
         }
       } else {
@@ -523,18 +593,26 @@ bool YtAudioPlayer::runDecodeSession(const PlayJob& job, std::vector<uint8_t>& p
           break;
         }
         consecutiveFails++;
-        nxlog::pushf("YtAudioPlayer: chunk interrupted (%s, HTTP %ld, total %zu, retry %d/5)",
-                     curl_easy_strerror(res), httpCode, offset, consecutiveFails);
+        nxlog::pushf("YtAudioPlayer: chunk interrupted (%s, HTTP %ld, total %zu/%llu, retry %d/5)",
+                     curl_easy_strerror(res), httpCode, offset,
+                     static_cast<unsigned long long>(contentLength), consecutiveFails);
         if (consecutiveFails >= 5) {
           nxlog::push("YtAudioPlayer: max retries reached, aborting stream download");
           reader->downloadFailed = true;
           break;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        curl_easy_cleanup(curl);
+        curl = nullptr;
+        std::this_thread::sleep_for(std::chrono::milliseconds(200 * consecutiveFails));
       }
     }
+    if (curl) {
+      curl_easy_cleanup(curl);
+      curl = nullptr;
+    }
     reader->isDownloading = false;
-    nxlog::pushf("YtAudioPlayer: stream download finished (%zu total bytes)", reader->buffer.size());
+    nxlog::pushf("YtAudioPlayer: stream download finished (%zu total bytes, failed: %s)",
+                 reader->buffer.size(), reader->downloadFailed.load() ? "YES" : "NO");
   }, 256 * 1024);
 
   // Pre-buffer ultrarrápido de 32 KiB: inicia en menos de 0.1s sin espera
@@ -714,6 +792,10 @@ bool YtAudioPlayer::runDecodeSession(const PlayJob& job, std::vector<uint8_t>& p
     return false;
   }
   AVRational tb = fmtCtx->streams[streamIdx]->time_base;
+  if (durMs == 0 && fmtCtx->duration != AV_NOPTS_VALUE && fmtCtx->duration > 0) {
+    durMs = static_cast<uint32_t>(fmtCtx->duration / (AV_TIME_BASE / 1000));
+    durationMs_.store(durMs);
+  }
 
   constexpr int MAX_OUT_SAMPLES = 8192;
   if (pcmOut.size() < static_cast<size_t>(MAX_OUT_SAMPLES * 2 * sizeof(int16_t))) {
@@ -725,6 +807,7 @@ bool YtAudioPlayer::runDecodeSession(const PlayJob& job, std::vector<uint8_t>& p
 
   bool completed = false;
   bool firstFrameNotified = false;
+  int lastReadRet = 0;
 
   while (!stopToken->load() && generation == currentGeneration_.load()) {
     int64_t seekMs = seekTargetMs_.exchange(-1);
@@ -745,13 +828,18 @@ bool YtAudioPlayer::runDecodeSession(const PlayJob& job, std::vector<uint8_t>& p
     }
 
     if (isPaused_.load()) {
+      {
+        std::lock_guard<std::mutex> lock(sinkMutex_);
+        if (sink_) sink_->release();
+      }
       std::this_thread::sleep_for(std::chrono::milliseconds(30));
       continue;
     }
 
     int ret = av_read_frame(fmtCtx, pkt);
     if (ret < 0) {
-      if (ret == AVERROR_EOF) {
+      lastReadRet = ret;
+      if (ret == AVERROR_EOF && !reader->downloadFailed.load()) {
         completed = true;
       }
       break;
@@ -791,7 +879,7 @@ bool YtAudioPlayer::runDecodeSession(const PlayJob& job, std::vector<uint8_t>& p
           }
 
           if (frame->pts != AV_NOPTS_VALUE) {
-            double secs = static_cast<double>(frame->pts) * av_q2d(tb);
+            double secs = std::max(0.0, static_cast<double>(frame->pts) * av_q2d(tb));
             currentPositionMs_ = static_cast<uint32_t>(secs * 1000.0);
           }
         }
@@ -813,15 +901,28 @@ bool YtAudioPlayer::runDecodeSession(const PlayJob& job, std::vector<uint8_t>& p
     avio_context_free(&avioCtx);
   }
 
-  nxlog::pushf("YtAudioPlayer: playback loop ended (completed: %s, stopped: %s)",
-               completed ? "YES" : "NO", stopToken->load() ? "YES" : "NO");
+  const size_t bufBytes = reader->buffer.size();
+  const bool dlFailed = reader->downloadFailed.load();
+  nxlog::pushf("YtAudioPlayer: playback loop ended (completed: %s, stopped: %s, ret: %d, pos: %u/%u ms, buf: %zu/%llu, dlFailed: %s)",
+               completed ? "YES" : "NO",
+               stopToken->load() ? "YES" : "NO",
+               lastReadRet,
+               currentPositionMs_.load(),
+               durMs,
+               bufBytes,
+               static_cast<unsigned long long>(contentLength),
+               dlFailed ? "YES" : "NO");
 
-  bool isActualEnd = (isLocal || durMs == 0 || currentPositionMs_.load() >= static_cast<uint32_t>(durMs * 0.80f));
+  bool streamComplete = !dlFailed && (isLocal || contentLength == 0 || bufBytes >= contentLength);
+  bool isActualEnd = isLocal ||
+                     (durMs > 0
+                          ? (currentPositionMs_.load() >= static_cast<uint32_t>(durMs * 0.80f))
+                          : (streamComplete && (contentLength > 0 || currentPositionMs_.load() >= 15000)));
   if (completed && isActualEnd && !stopToken->load() && generation == currentGeneration_.load()) {
     return true;
   }
-  if (!isActualEnd && completed) {
-    nxlog::pushf("YtAudioPlayer: playback ended prematurely at %u ms (expected %u ms), not auto-advancing",
+  if (!stopToken->load()) {
+    nxlog::pushf("YtAudioPlayer: playback ended prematurely at %u ms (expected %u ms)",
                  currentPositionMs_.load(), durMs);
   }
   return false;

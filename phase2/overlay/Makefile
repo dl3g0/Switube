@@ -15,7 +15,7 @@ SOURCES     := source ../ipc-client/source
 INCLUDES    := ../ipc-client/include ../common/include
 APP_TITLE   := Switube
 APP_AUTHOR  := Switube Team
-APP_VERSION := 0.1.0
+APP_VERSION := 0.2.3
 NO_ICON     := 1
 
 include $(TOPDIR)/lib/libultrahand/ultrahand.mk

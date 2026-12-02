@@ -4,7 +4,6 @@
 
 #include "NXConsoleLog.h"
 
-#include <curl/curl.h>
 #include <switch.h>
 
 #include <sys/stat.h>
@@ -14,28 +13,10 @@
 #include <memory>
 #include <new>
 
-namespace {
-
-constexpr SocketInitConfig SocketConfig = {
-    .tcp_tx_buf_size = 0x800,
-    .tcp_rx_buf_size = 0x1000,
-    .tcp_tx_buf_max_size = 0x2EE0,
-    .tcp_rx_buf_max_size = 0x4000,
-    .udp_tx_buf_size = 0x800,
-    .udp_rx_buf_size = 0x1000,
-    .sb_efficiency = 2,
-    .num_bsd_sessions = 3,
-    .bsd_service_type = BsdServiceType_User,
-};
-
-Result socketInitResult = MAKERESULT(Module_Libnx, LibnxError_NotInitialized);
-
-}  // namespace
-
 extern "C" {
 
 uint32_t __nx_applet_type = AppletType_None;
-uint32_t __nx_fs_num_sessions = 4;
+uint32_t __nx_fs_num_sessions = 2;
 static bool fsMounted = false;
 
 void __libnx_initheap(void) {
@@ -55,12 +36,9 @@ void __appInit(void) {
       fsExit();
     }
   }
-  socketInitResult = socketInitialize(&SocketConfig);
 }
 
 void __appExit(void) {
-  curl_global_cleanup();
-  if (R_SUCCEEDED(socketInitResult)) socketExit();
   if (fsMounted) {
     fsdevUnmountDevice("sdmc");
     fsExit();
@@ -75,9 +53,7 @@ int main(int, char**) {
   mkdir("/config/Switube", 0755);
   nxlog::setLogFile("/config/Switube/background.log", 64 * 1024);
   nxlog::setQueueEnabled(false);
-  nxlog::push("Switube Phase 2 background engine starting (4 MiB pool)");
-
-  curl_global_init(CURL_GLOBAL_DEFAULT);
+  nxlog::push("Switube Phase 2 background engine starting (offline SD mode, 0 bsd sessions)");
 
   // Allocate ServiceCore on heap: stack is only 16 KiB!
   auto core = std::unique_ptr<switube::phase2::ServiceCore>(
@@ -97,7 +73,7 @@ int main(int, char**) {
       new (std::nothrow) switube::phase2::BackgroundBackend(*core));
 
   bool backendStarted = false;
-  if (backend && R_SUCCEEDED(socketInitResult)) {
+  if (backend && fsMounted) {
     backendStarted = backend->start();
     if (!backendStarted) {
       nxlog::push("Warning: BackgroundBackend failed to start initially");
@@ -105,7 +81,7 @@ int main(int, char**) {
   } else {
     core->configureCommands(false, SwitubeIpcCapability_Status, 0);
     core->publishServiceState(SwitubeServiceState_Error, 0);
-    nxlog::pushf("Socket unavailable at launch (0x%08X), service standing by", socketInitResult);
+    nxlog::push("SD filesystem unavailable at launch, service standing by");
   }
 
   const Result testResult = switube::phase2::ipc_self_test::start();
@@ -116,6 +92,7 @@ int main(int, char**) {
   nxlog::push("Switube Phase 2 background service online and waiting for IPC");
   switube::phase2::switch_service::loop();
 
+  switube::phase2::ipc_self_test::stop();
   if (backend && backendStarted) {
     backend->stop();
   }

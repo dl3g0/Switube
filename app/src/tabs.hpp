@@ -3,6 +3,7 @@
 #include <borealis.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <vector>
 #include <string>
@@ -198,11 +199,20 @@ class NowPlayingTab : public brls::Box {
   swui::DownloadBadge* downloadBadge = nullptr;
   brls::Box* lyricsBtn = nullptr;
   brls::Label* lyricsBtnLabel = nullptr;
+  brls::Box* screenOffBtn = nullptr;
+  brls::Label* screenOffBtnLabel = nullptr;
   brls::Label* deviceLabel = nullptr;
 
   bool lyricsMode = false;
   bool lyricsTimed = false;
+  bool lyricsUserBrowsing = false;
+  bool lyricsJustSeekedLine = false;
+  bool lyricsNeedsAutoScroll = false;
   int activeLyricIndex = -1;
+  float prevLyricsOffsetY = 0.0f;
+  brls::View* lastLyricsFocusedView = nullptr;
+  std::chrono::steady_clock::time_point lastLyricsManualInteract{};
+  std::chrono::steady_clock::time_point lyricsProgrammaticScrollUntil{};
   std::string lyricsTrackId;
   std::vector<switube::YtLyricLine> lyricsLines;
   std::vector<brls::Box*> lyricsRowBoxes;
@@ -243,6 +253,17 @@ class SettingsTab : public brls::Box {
   brls::Label* langDescLabel = nullptr;
   swui::FilterChip* chipEs = nullptr;
   swui::FilterChip* chipEn = nullptr;
+
+  brls::Header* screenHeader = nullptr;
+  brls::Label* screenDescLabel = nullptr;
+  brls::Label* screenTimeoutLabel = nullptr;
+  brls::Label* screenStyleLabel = nullptr;
+  brls::Label* screenSafetyLabel = nullptr;
+  brls::Label* screenModelHintLabel = nullptr;
+  std::vector<swui::FilterChip*> screenTimeoutChips;
+  std::vector<swui::FilterChip*> screenStyleChips;
+  std::vector<swui::FilterChip*> screenSafetyChips;
+
   brls::Header* updateHeader = nullptr;
   brls::Label* updateDescLabel = nullptr;
   brls::Label* versionLabel = nullptr;

@@ -52,7 +52,8 @@ void TrackListActivity::onContentAvailable() {
 
   playAll->registerClickAction([this](brls::View*) {
     if (!currentTracks.empty()) {
-      switube::YtEngine::getInstance().playQueueWithMode(currentTracks, 0, false);
+      switube::YtEngine::getInstance().playQueueWithMode(
+          currentTracks, 0, false, currentTracks.size() == 1);
     }
     return true;
   });
@@ -187,7 +188,7 @@ void TrackListActivity::showTracks(const std::vector<switube::YtTrack>& tracks, 
     auto* row = new swui::TrackRow();
     row->setTrack(currentTracks[i], i, [this, i]() {
       auto& eng = switube::YtEngine::getInstance();
-      eng.playQueueWithMode(currentTracks, i, eng.isShuffle());
+      eng.playQueueWithMode(currentTracks, i, eng.isShuffle(), currentTracks.size() == 1);
     });
     row->getFocusEvent()->subscribe([this, i](brls::View*) {
       if (!continuationToken.empty() && !isLoadingMore && i + 5 >= currentTracks.size()) {

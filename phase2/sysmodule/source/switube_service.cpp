@@ -1,5 +1,6 @@
 #include "switube_service.hpp"
 
+#include "ipc_self_test.hpp"
 #include "ipc_server.h"
 #include "switube/ipc_protocol.h"
 
@@ -112,6 +113,7 @@ Result exit() {
 
 void loop() {
   while (true) {
+    ipc_self_test::reapIfDone();
     const Result result = switubeIpcServerProcess(&server, handle, nullptr);
     if (R_FAILED(result) && result != KERNELRESULT(TimedOut)) {
       svcSleepThread(50000000ULL);
