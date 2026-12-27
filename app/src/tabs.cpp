@@ -1462,7 +1462,7 @@ NowPlayingTab::NowPlayingTab() : alive(std::make_shared<std::atomic_bool>(true))
     switube::YtEngine::getInstance().toggleFavoriteCurrent();
     return true;
   });
-  favBtn->registerAction("Me gusta", brls::BUTTON_A, [](brls::View*) {
+  favBtn->registerAction("Like", brls::BUTTON_A, [](brls::View*) {
     switube::YtEngine::getInstance().toggleFavoriteCurrent();
     return true;
   });
@@ -1486,7 +1486,7 @@ NowPlayingTab::NowPlayingTab() : alive(std::make_shared<std::atomic_bool>(true))
     handleDownloadCurrentTrack();
     return true;
   });
-  downloadBtn->registerAction("Descargar", brls::BUTTON_A, [this](brls::View*) {
+  downloadBtn->registerAction("Download", brls::BUTTON_A, [this](brls::View*) {
     handleDownloadCurrentTrack();
     return true;
   });
@@ -1619,12 +1619,12 @@ NowPlayingTab::NowPlayingTab() : alive(std::make_shared<std::atomic_bool>(true))
       },
       true, true);
 
-  registerAction("Descargar", brls::BUTTON_X, [this](brls::View*) {
+  registerAction("Download", brls::BUTTON_X, [this](brls::View*) {
     handleDownloadCurrentTrack();
     return true;
   });
 
-  registerAction("Me gusta", brls::BUTTON_Y, [](brls::View*) {
+  registerAction("Like", brls::BUTTON_Y, [](brls::View*) {
     switube::YtEngine::getInstance().toggleFavoriteCurrent();
     return true;
   });
@@ -2164,7 +2164,7 @@ void NowPlayingTab::refresh() {
         downloadBadge->setState(swui::DownloadVisualState::NotDownloaded);
       }
 
-      std::string hint = downloaded ? "Eliminar descarga" : (downloading ? "Descargando..." : "Descargar");
+      std::string hint = downloaded ? "Delete Download" : (downloading ? "Downloading..." : "Download");
       if (hint != lastDownloadHint) {
         lastDownloadHint = hint;
         updateActionHint(brls::BUTTON_X, hint);

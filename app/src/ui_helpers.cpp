@@ -1053,7 +1053,7 @@ TrackRow::TrackRow()
   }));
 
   // [A] Reproducir / Abrir en el footer de Borealis
-  registerAction("Reproducir", brls::BUTTON_A, [this](brls::View*) {
+  registerAction("Play", brls::BUTTON_A, [this](brls::View*) {
     if (onSelected) onSelected();
     return true;
   });
@@ -1110,9 +1110,9 @@ void TrackRow::setTrack(const switube::YtTrack& track, size_t index,
     if (downloadBadge) {
       downloadBadge->setVisibility(brls::Visibility::VISIBLE);
     }
-    updateActionHint(brls::BUTTON_A, "Reproducir");
+    updateActionHint(brls::BUTTON_A, "Play");
     if (downloadActionId_ == ACTION_NONE) {
-      downloadActionId_ = registerAction("Descargar", brls::BUTTON_X, [this](brls::View*) {
+      downloadActionId_ = registerAction("Download", brls::BUTTON_X, [this](brls::View*) {
         handleDownloadToggle();
         return true;
       });
@@ -1122,7 +1122,7 @@ void TrackRow::setTrack(const switube::YtTrack& track, size_t index,
     if (downloadBadge) {
       downloadBadge->setVisibility(brls::Visibility::GONE);
     }
-    updateActionHint(brls::BUTTON_A, "Abrir");
+    updateActionHint(brls::BUTTON_A, "Open");
     if (downloadActionId_ != ACTION_NONE) {
       unregisterAction(downloadActionId_);
       downloadActionId_ = ACTION_NONE;
@@ -1155,7 +1155,7 @@ void TrackRow::updateDownloadStatus() {
   }
 
   // Actualiza el texto de accion en el menu inferior de Borealis dinamicamente
-  std::string hint = downloaded ? "Eliminar descarga" : (downloading ? "Descargando..." : "Descargar");
+  std::string hint = downloaded ? "Delete Download" : (downloading ? "Downloading..." : "Download");
   updateActionHint(brls::BUTTON_X, hint);
   if (this->isFocused()) {
     auto token = alive_;

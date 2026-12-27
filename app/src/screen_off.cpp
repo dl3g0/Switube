@@ -111,7 +111,7 @@ class AodRootBox : public brls::Box {
     });
     prevBtn->setMarginRight(10);
 
-    playBtn_ = makeAodPill("Pausa", [this](brls::View*) {
+    playBtn_ = makeAodPill("Pause", [this](brls::View*) {
       noteAodInteraction();
       YtEngine::getInstance().playPause();
       return true;
@@ -143,19 +143,19 @@ class AodRootBox : public brls::Box {
     addView(aodCard_);
 
     // Controles físicos funcionales tanto en AOD como con la retroiluminación apagada
-    registerAction("Play / Pausa", brls::BUTTON_Y, [this](brls::View*) {
+    registerAction("Play / Pause", brls::BUTTON_Y, [this](brls::View*) {
       if (!isPanelBlackedOut()) noteAodInteraction();
       YtEngine::getInstance().playPause();
       return true;
     }, true);
 
-    registerAction("Anterior", brls::BUTTON_LB, [this](brls::View*) {
+    registerAction("Previous", brls::BUTTON_LB, [this](brls::View*) {
       if (!isPanelBlackedOut()) noteAodInteraction();
       YtEngine::getInstance().previous();
       return true;
     }, true);
 
-    registerAction("Siguiente", brls::BUTTON_RB, [this](brls::View*) {
+    registerAction("Next", brls::BUTTON_RB, [this](brls::View*) {
       if (!isPanelBlackedOut()) noteAodInteraction();
       YtEngine::getInstance().next();
       return true;
@@ -260,7 +260,7 @@ class AodRootBox : public brls::Box {
       std::string durStr = swui::formatDuration(np.durationMs);
       if (posStr.empty()) posStr = "0:00";
       if (durStr.empty()) durStr = "0:00";
-      const char* stateStr = (eng.getState() == PlaybackState::Playing) ? "REPRODUCIENDO" : "PAUSA";
+      const char* stateStr = (eng.getState() == PlaybackState::Playing) ? "PLAYING" : "PAUSED";
       std::string combined = posStr + " / " + durStr + "   |   " + stateStr;
       if (timeLabel_ && timeLabel_->getFullText() != combined) {
         timeLabel_->setText(combined);

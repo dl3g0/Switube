@@ -11,7 +11,7 @@
 template <typename Host>
 void registerPlaybackShortcuts(Host* host) {
   host->registerAction(
-      "Play / pause", brls::BUTTON_Y,
+      "Play / Pause", brls::BUTTON_Y,
       [](brls::View*) {
         switube::YtEngine::getInstance().playPause();
         return true;

@@ -57,7 +57,7 @@ MiniPlayer::MiniPlayer()
     handleDownloadCurrentTrack();
     return true;
   });
-  downloadBtn->registerAction("Descargar", brls::BUTTON_A, [this](brls::View*) {
+  downloadBtn->registerAction("Download", brls::BUTTON_A, [this](brls::View*) {
     handleDownloadCurrentTrack();
     return true;
   });
@@ -241,7 +241,7 @@ void MiniPlayer::refresh() {
         downloadBadge->setState(swui::DownloadVisualState::NotDownloaded);
       }
 
-      std::string hint = downloaded ? "Eliminar descarga" : (downloading ? "Descargando..." : "Descargar");
+      std::string hint = downloaded ? "Eliminar descarga" : (downloading ? "Delete download..." : "Download");
       downloadBtn->updateActionHint(brls::BUTTON_A, hint);
     }
   } else {

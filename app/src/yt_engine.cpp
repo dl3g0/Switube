@@ -220,7 +220,7 @@ void YtEngine::playTrack(const YtTrack& track) {
       std::lock_guard<std::recursive_mutex> lock(dataMutex_);
       nowPlaying_.id = track.id;
       nowPlaying_.title = track.title;
-      nowPlaying_.artist = "Cargando lista...";
+      nowPlaying_.artist = "Loading list...";
       nowPlaying_.imageUrl = track.imageUrl;
       state_ = PlaybackState::Loading;
     }
