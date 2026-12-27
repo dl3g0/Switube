@@ -22,6 +22,7 @@
 #endif
 
 #include <curl/curl.h>
+#include <borealis/extern/nanovg/stb_image.h>
 
 static size_t CurlWriteImageData(void* contents, size_t size, size_t nmemb, void* userp) { size_t total = size * nmemb; std::string* s = static_cast<std::string*>(userp); if (s->size() + total > 1024*1024) return 0; s->append(static_cast<char*>(contents), total); return total; }
 
@@ -352,11 +353,11 @@ ImageWorkerPool* imageWorkers() {
 }  // namespace
 
 NVGcolor background() { return nvgRGBA(0, 0, 0, 0); }
-NVGcolor surface() { return nvgRGB(22, 25, 30); }
-NVGcolor surfaceRaised() { return nvgRGB(31, 35, 42); }
-NVGcolor textPrimary() { return nvgRGB(246, 247, 249); }
-NVGcolor textSecondary() { return nvgRGB(168, 175, 186); }
-NVGcolor accent() { return nvgRGB(255, 45, 60); }
+NVGcolor surface() { return nvgRGB(24, 22, 28); }
+NVGcolor surfaceRaised() { return nvgRGB(36, 33, 42); }
+NVGcolor textPrimary() { return nvgRGB(242, 240, 245); }
+NVGcolor textSecondary() { return nvgRGB(178, 172, 186); }
+NVGcolor accent() { return nvgRGB(255, 48, 72); }
 NVGcolor danger() { return nvgRGB(235, 60, 60); }
 
 GradientBox::GradientBox() {
@@ -369,11 +370,24 @@ void GradientBox::draw(NVGcontext* vg, float x, float y, float width, float heig
   nvgSave(vg);
   nvgBeginPath(vg);
   nvgRect(vg, x, y, width, height);
-  // Degradado radial rojo YouTube a negro obsidiana (idéntico a la arquitectura de DEMO 3 SWITCH)
-  NVGpaint bg = nvgRadialGradient(vg, x + width * 0.65f, y + height * 0.25f,
-                                  height * 0.16f, width * 0.95f,
-                                  nvgRGB(0x3e, 0x0a, 0x12), nvgRGB(0x07, 0x07, 0x0b));
-  nvgFillPaint(vg, bg);
+  // Fondo base estilo ytm-rs: pizarra profunda con sutil halo cálido superior derecho
+  nvgFillColor(vg, nvgRGB(12, 10, 14));
+  nvgFill(vg);
+
+  NVGpaint glowA = nvgRadialGradient(vg, x + width * 0.72f, y + height * 0.12f,
+                                     height * 0.08f, width * 0.75f,
+                                     nvgRGBA(68, 22, 34, 95), nvgRGBA(12, 10, 14, 0));
+  nvgBeginPath(vg);
+  nvgRect(vg, x, y, width, height);
+  nvgFillPaint(vg, glowA);
+  nvgFill(vg);
+
+  NVGpaint glowB = nvgRadialGradient(vg, x + width * 0.18f, y + height * 0.85f,
+                                     height * 0.05f, width * 0.60f,
+                                     nvgRGBA(22, 32, 62, 70), nvgRGBA(12, 10, 14, 0));
+  nvgBeginPath(vg);
+  nvgRect(vg, x, y, width, height);
+  nvgFillPaint(vg, glowB);
   nvgFill(vg);
   nvgRestore(vg);
 
@@ -432,7 +446,6 @@ void loadRemoteImage(brls::Image* image, const std::string& url,
   if (!image || url.empty()) return;
   std::string resolvedUrl = (preferredSize >= 120) ? upgradeThumbnailUrl(url, preferredSize) : url;
 
-  image->setScalingType(brls::ImageScalingType::FIT);
   const int cachedTexture =
       brls::TextureCache::instance().getCache(resolvedUrl);
   if (cachedTexture > 0) {
@@ -524,6 +537,151 @@ void loadRemoteImage(brls::Image* image, const std::string& url,
   });
 }
 
+void loadAmbientBlurTexture(const std::string& url, int preferredSize,
+                            std::function<void(int blurTexture)> callback) {
+  if (url.empty() || !callback) return;
+  std::string resolvedUrl = (preferredSize >= 120) ? upgradeThumbnailUrl(url, preferredSize) : url;
+  std::string blurKey = "@blur/" + resolvedUrl;
+
+  const int cachedBlur = brls::TextureCache::instance().getCache(blurKey);
+  if (cachedBlur > 0) {
+    callback(cachedBlur);
+    return;
+  }
+
+  imageWorkers()->submit([resolvedUrl, rawUrl = url, blurKey, callback = std::move(callback)]() mutable {
+    std::string data;
+    const bool isLocalFile = (resolvedUrl.rfind("/", 0) == 0 || resolvedUrl.rfind("sdmc:/", 0) == 0);
+    {
+      std::lock_guard<std::mutex> lock(imageCacheMutex);
+      const auto cached = imageCache.find(resolvedUrl);
+      if (cached != imageCache.end()) data = cached->second;
+      if (data.empty() && !isLocalFile) {
+        data = readPersistentImageLocked(resolvedUrl);
+        if (!data.empty()) storeMemoryImageLocked(resolvedUrl, data);
+      }
+      if (data.empty() && !isLocalFile && rawUrl != resolvedUrl) {
+        const auto c2 = imageCache.find(rawUrl);
+        if (c2 != imageCache.end()) data = c2->second;
+        if (data.empty()) {
+          data = readPersistentImageLocked(rawUrl);
+          if (!data.empty()) storeMemoryImageLocked(rawUrl, data);
+        }
+      }
+    }
+    if (data.empty()) {
+      thread_local struct CurlHolder {
+        CURL* handle = curl_easy_init();
+        ~CurlHolder() { if (handle) curl_easy_cleanup(handle); }
+      } curlHolder;
+      data = fetchRemoteImageData(resolvedUrl, curlHolder.handle);
+      if (!data.empty() && data.size() <= kMaxEncodedImageBytes && isSupportedImageData(data)) {
+        std::lock_guard<std::mutex> lock(imageCacheMutex);
+        storeMemoryImageLocked(resolvedUrl, data);
+        if (!isLocalFile) writePersistentImageLocked(resolvedUrl, data);
+      } else {
+        data.clear();
+      }
+    }
+    if (data.empty()) return;
+
+    int w = 0, h = 0, comp = 0;
+    unsigned char* src = stbi_load_from_memory(
+        reinterpret_cast<const unsigned char*>(data.data()),
+        static_cast<int>(data.size()), &w, &h, &comp, 4);
+    if (!src || w <= 0 || h <= 0) {
+      if (src) stbi_image_free(src);
+      return;
+    }
+
+    // Box-downsample a 16x16 + 2 pasadas de blur gaussiano ligero para un degradado Aeri suave a 60 FPS
+    constexpr int kGrid = 16;
+    std::array<float, kGrid * kGrid * 3> bufA{};
+    std::array<float, kGrid * kGrid * 3> bufB{};
+
+    for (int gy = 0; gy < kGrid; ++gy) {
+      int y0 = (gy * h) / kGrid;
+      int y1 = std::max(y0 + 1, ((gy + 1) * h) / kGrid);
+      for (int gx = 0; gx < kGrid; ++gx) {
+        int x0 = (gx * w) / kGrid;
+        int x1 = std::max(x0 + 1, ((gx + 1) * w) / kGrid);
+        float sr = 0.0f, sg = 0.0f, sb = 0.0f;
+        int cnt = 0;
+        for (int py = y0; py < y1; py += std::max(1, (y1 - y0) / 8)) {
+          for (int px = x0; px < x1; px += std::max(1, (x1 - x0) / 8)) {
+            int off = (py * w + px) * 4;
+            sr += src[off + 0];
+            sg += src[off + 1];
+            sb += src[off + 2];
+            ++cnt;
+          }
+        }
+        int dst = (gy * kGrid + gx) * 3;
+        if (cnt > 0) {
+          bufA[dst + 0] = sr / cnt;
+          bufA[dst + 1] = sg / cnt;
+          bufA[dst + 2] = sb / cnt;
+        }
+      }
+    }
+    stbi_image_free(src);
+
+    for (int pass = 0; pass < 2; ++pass) {
+      const auto& in = (pass % 2 == 0) ? bufA : bufB;
+      auto& out = (pass % 2 == 0) ? bufB : bufA;
+      for (int gy = 0; gy < kGrid; ++gy) {
+        for (int gx = 0; gx < kGrid; ++gx) {
+          float sr = 0.0f, sg = 0.0f, sb = 0.0f, sw = 0.0f;
+          for (int dy = -2; dy <= 2; ++dy) {
+            int ny = std::clamp(gy + dy, 0, kGrid - 1);
+            for (int dx = -2; dx <= 2; ++dx) {
+              int nx = std::clamp(gx + dx, 0, kGrid - 1);
+              float wt = (dx == 0 && dy == 0) ? 2.5f : 1.0f;
+              int off = (ny * kGrid + nx) * 3;
+              sr += in[off + 0] * wt;
+              sg += in[off + 1] * wt;
+              sb += in[off + 2] * wt;
+              sw += wt;
+            }
+          }
+          int dst = (gy * kGrid + gx) * 3;
+          out[dst + 0] = sr / sw;
+          out[dst + 1] = sg / sw;
+          out[dst + 2] = sb / sw;
+        }
+      }
+    }
+
+    std::vector<unsigned char> rgba(kGrid * kGrid * 4);
+    for (int i = 0; i < kGrid * kGrid; ++i) {
+      float r = bufA[i * 3 + 0];
+      float g = bufA[i * 3 + 1];
+      float b = bufA[i * 3 + 2];
+      // Boost suave de saturación y atenuación de brillo para contraste estilo Aeri
+      float lum = 0.299f * r + 0.587f * g + 0.114f * b;
+      r = lum + (r - lum) * 1.30f;
+      g = lum + (g - lum) * 1.30f;
+      b = lum + (b - lum) * 1.30f;
+      r *= 0.62f;
+      g *= 0.62f;
+      b *= 0.62f;
+      rgba[i * 4 + 0] = static_cast<unsigned char>(std::clamp(r, 0.0f, 255.0f));
+      rgba[i * 4 + 1] = static_cast<unsigned char>(std::clamp(g, 0.0f, 255.0f));
+      rgba[i * 4 + 2] = static_cast<unsigned char>(std::clamp(b, 0.0f, 255.0f));
+      rgba[i * 4 + 3] = 255;
+    }
+
+    brls::sync([blurKey, rgba = std::move(rgba), callback = std::move(callback)]() {
+      int tex = brls::TextureCache::instance().getCache(blurKey);
+      if (tex == 0) {
+        tex = nvgCreateImageRGBA(brls::Application::getNVGContext(), kGrid, kGrid, 0, rgba.data());
+        if (tex > 0) brls::TextureCache::instance().addCache(blurKey, tex);
+      }
+      if (tex > 0) callback(tex);
+    });
+  });
+}
+
 void shutdownRemoteImages() {
   std::unique_ptr<ImageWorkerPool> active;
   {
@@ -558,16 +716,19 @@ brls::Box* makeActionButton(const std::string& text,
   button->setPadding(10, 18, 10, 18);
   button->setCornerRadius(9);
   button->setHighlightCornerRadius(9);
-  button->setBackgroundColor(primary ? accent() : surfaceRaised());
+  button->setBackgroundColor(primary ? textPrimary() : nvgRGBA(255, 255, 255, 14));
   button->addGestureRecognizer(new brls::TapGestureRecognizer(button));
-  auto* label = makeLabel(text, 18, textPrimary(), true);
+  auto* label = makeLabel(text, 18, primary ? nvgRGB(15, 14, 18) : textPrimary(), true);
   button->addView(label);
   if (primary) {
-    // Borealis draws a dark focus fill over custom primary buttons.
-    button->getFocusEvent()->subscribe(
-        [label](brls::View*) { label->setTextColor(textPrimary()); });
+    // Borealis solo pinta brls/highlight/background (oscuro) en modo GAMEPAD, nunca en toque
+    button->getFocusEvent()->subscribe([label](brls::View*) {
+      const bool darkHighlight =
+          (brls::Application::getInputType() == brls::InputType::GAMEPAD);
+      label->setTextColor(darkHighlight ? textPrimary() : nvgRGB(15, 14, 18));
+    });
     button->getFocusLostEvent()->subscribe([label](brls::View*) {
-      label->setTextColor(textPrimary());
+      label->setTextColor(nvgRGB(15, 14, 18));
     });
   }
   button->registerClickAction(std::move(action));
@@ -608,14 +769,27 @@ void FilterChip::setText(const std::string& nextText) {
 }
 
 void FilterChip::applyStyle(bool focused) {
-  setBackgroundColor(selected ? accent() : surfaceRaised());
+  // En modo toque Borealis NO pinta brls/highlight/background (oscuro), solo en GAMEPAD
+  const bool darkHighlight =
+      focused && (brls::Application::getInputType() == brls::InputType::GAMEPAD);
+  setBackgroundColor(selected ? textPrimary() : nvgRGBA(255, 255, 255, darkHighlight ? 34 : 18));
   setBorderThickness(selected ? 0.0f : 1.0f);
-  setBorderColor(nvgRGBA(255, 255, 255, focused ? 80 : 22));
-  label->setTextColor(textPrimary());
+  setBorderColor(nvgRGBA(255, 255, 255, darkHighlight ? 105 : 28));
+  label->setTextColor((selected && !darkHighlight) ? nvgRGB(16, 14, 20) : textPrimary());
+}
+
+void FilterChip::draw(NVGcontext* vg, float x, float y, float width, float height,
+                      brls::Style style, brls::FrameContext* ctx) {
+  if (label) {
+    const bool darkHighlight =
+        isFocused() && (brls::Application::getInputType() == brls::InputType::GAMEPAD);
+    label->setTextColor((selected && !darkHighlight) ? nvgRGB(16, 14, 20) : textPrimary());
+  }
+  brls::Box::draw(vg, x, y, width, height, style, ctx);
 }
 
 RepeatIcon::RepeatIcon() {
-  setDimensions(34, 34);
+  setDimensions(22, 22);
   setFocusable(false);
 }
 
@@ -629,36 +803,36 @@ void RepeatIcon::draw(NVGcontext* vg, float x, float y, float width,
   const NVGcolor color = mode == RepeatMode::Off
                              ? textPrimary()
                              : accent();
-  const float left = x + 4.0f;
-  const float right = x + width - 4.0f;
-  const float top = y + 10.0f;
-  const float bottom = y + height - 10.0f;
+  const float left = x + 2.5f;
+  const float right = x + width - 2.5f;
+  const float top = y + 6.5f;
+  const float bottom = y + height - 6.5f;
 
   nvgSave(vg);
   nvgStrokeColor(vg, color);
-  nvgStrokeWidth(vg, 2.6f);
+  nvgStrokeWidth(vg, 1.9f);
   nvgLineCap(vg, NVG_ROUND);
   nvgLineJoin(vg, NVG_ROUND);
 
   nvgBeginPath(vg);
   nvgMoveTo(vg, left, top);
-  nvgLineTo(vg, right - 2.0f, top);
-  nvgMoveTo(vg, right - 8.0f, top - 5.0f);
-  nvgLineTo(vg, right - 2.0f, top);
-  nvgLineTo(vg, right - 8.0f, top + 5.0f);
+  nvgLineTo(vg, right - 1.5f, top);
+  nvgMoveTo(vg, right - 5.5f, top - 3.5f);
+  nvgLineTo(vg, right - 1.5f, top);
+  nvgLineTo(vg, right - 5.5f, top + 3.5f);
   nvgStroke(vg);
 
   nvgBeginPath(vg);
   nvgMoveTo(vg, right, bottom);
-  nvgLineTo(vg, left + 2.0f, bottom);
-  nvgMoveTo(vg, left + 8.0f, bottom - 5.0f);
-  nvgLineTo(vg, left + 2.0f, bottom);
-  nvgLineTo(vg, left + 8.0f, bottom + 5.0f);
+  nvgLineTo(vg, left + 1.5f, bottom);
+  nvgMoveTo(vg, left + 5.5f, bottom - 3.5f);
+  nvgLineTo(vg, left + 1.5f, bottom);
+  nvgLineTo(vg, left + 5.5f, bottom + 3.5f);
   nvgStroke(vg);
 
   if (mode == RepeatMode::One) {
     nvgFontFaceId(vg, brls::Application::getFont(brls::FONT_REGULAR));
-    nvgFontSize(vg, 13.0f);
+    nvgFontSize(vg, 10.0f);
     nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
     nvgFillColor(vg, color);
     nvgText(vg, x + width / 2.0f, y + height / 2.0f + 0.5f, "1", nullptr);
@@ -677,7 +851,7 @@ brls::Box* makeRepeatButton(std::function<bool(brls::View*)> action,
 }
 
 ShuffleIcon::ShuffleIcon() {
-  setDimensions(34, 34);
+  setDimensions(22, 22);
   setFocusable(false);
 }
 
@@ -686,36 +860,36 @@ void ShuffleIcon::setActive(bool nextActive) { active = nextActive; }
 void ShuffleIcon::draw(NVGcontext* vg, float x, float y, float width,
                        float height, brls::Style, brls::FrameContext*) {
   const NVGcolor color = active ? accent() : textPrimary();
-  const float left = x + 4.0f;
-  const float right = x + width - 4.0f;
-  const float top = y + 9.0f;
-  const float bottom = y + height - 9.0f;
+  const float left = x + 2.5f;
+  const float right = x + width - 2.5f;
+  const float top = y + 6.0f;
+  const float bottom = y + height - 6.0f;
   const float center = x + width / 2.0f;
 
   nvgSave(vg);
   nvgStrokeColor(vg, color);
-  nvgStrokeWidth(vg, 2.6f);
+  nvgStrokeWidth(vg, 1.9f);
   nvgLineCap(vg, NVG_ROUND);
   nvgLineJoin(vg, NVG_ROUND);
 
   // Upper input crosses down to the lower output.
   nvgBeginPath(vg);
   nvgMoveTo(vg, left, top);
-  nvgBezierTo(vg, center - 5.0f, top, center + 3.0f, bottom,
-              right - 2.0f, bottom);
-  nvgMoveTo(vg, right - 8.0f, bottom - 5.0f);
-  nvgLineTo(vg, right - 2.0f, bottom);
-  nvgLineTo(vg, right - 8.0f, bottom + 5.0f);
+  nvgBezierTo(vg, center - 3.0f, top, center + 2.0f, bottom,
+              right - 1.5f, bottom);
+  nvgMoveTo(vg, right - 5.5f, bottom - 3.5f);
+  nvgLineTo(vg, right - 1.5f, bottom);
+  nvgLineTo(vg, right - 5.5f, bottom + 3.5f);
   nvgStroke(vg);
 
   // Lower input crosses up to the upper output.
   nvgBeginPath(vg);
   nvgMoveTo(vg, left, bottom);
-  nvgBezierTo(vg, center - 5.0f, bottom, center + 3.0f, top,
-              right - 2.0f, top);
-  nvgMoveTo(vg, right - 8.0f, top - 5.0f);
-  nvgLineTo(vg, right - 2.0f, top);
-  nvgLineTo(vg, right - 8.0f, top + 5.0f);
+  nvgBezierTo(vg, center - 3.0f, bottom, center + 2.0f, top,
+              right - 1.5f, top);
+  nvgMoveTo(vg, right - 5.5f, top - 3.5f);
+  nvgLineTo(vg, right - 1.5f, top);
+  nvgLineTo(vg, right - 5.5f, top + 3.5f);
   nvgStroke(vg);
   nvgRestore(vg);
 }
@@ -745,7 +919,8 @@ void PlayPauseIcon::draw(NVGcontext* vg, float x, float y, float width, float he
   float cy = y + height * 0.5f;
 
   nvgSave(vg);
-  nvgFillColor(vg, nvgRGB(255, 255, 255));
+  // Oscuro sobre botón blanco en reposo, blanco sobre highlight oscuro al enfocar
+  nvgFillColor(vg, isInverted ? textPrimary() : nvgRGB(15, 14, 18));
 
   if (isPlaying) {
     float bh = height * 0.62f;
@@ -838,7 +1013,7 @@ brls::Box* makeIconActionButton(brls::View* icon,
   button->setPadding(10, 18, 10, 18);
   button->setCornerRadius(9);
   button->setHighlightCornerRadius(9);
-  button->setBackgroundColor(primary ? accent() : surfaceRaised());
+  button->setBackgroundColor(primary ? textPrimary() : nvgRGBA(255, 255, 255, 14));
   button->addGestureRecognizer(new brls::TapGestureRecognizer(button));
   button->registerClickAction(std::move(action));
   button->addView(icon);
@@ -849,8 +1024,15 @@ brls::Box* makeIconActionButton(brls::View* icon,
 brls::Box* makePlayPauseButton(std::function<bool(brls::View*)> action,
                                PlayPauseIcon** iconOut, bool primary) {
   auto* icon = new PlayPauseIcon(primary ? 26.0f : 20.0f);
+  auto* button = makeIconActionButton(icon, std::move(action), primary);
+  if (primary) {
+    button->getFocusEvent()->subscribe([icon](brls::View*) {
+      icon->setInverted(brls::Application::getInputType() == brls::InputType::GAMEPAD);
+    });
+    button->getFocusLostEvent()->subscribe([icon](brls::View*) { icon->setInverted(false); });
+  }
   if (iconOut) *iconOut = icon;
-  return makeIconActionButton(icon, std::move(action), primary);
+  return button;
 }
 
 brls::Box* makePrevButton(std::function<bool(brls::View*)> action,
@@ -904,7 +1086,7 @@ MediaCard::MediaCard() {
   artwork->setDimensions(164, 164);
   artwork->setBackgroundColor(surfaceRaised());
   artwork->setCornerRadius(8);
-  artwork->setScalingType(brls::ImageScalingType::FIT);
+  artwork->setScalingType(brls::ImageScalingType::FILL);
   addView(artwork);
 
   titleLabel = makeLabel("", 15, textPrimary(), true);
@@ -1026,7 +1208,7 @@ TrackRow::TrackRow()
   artwork->setDimensions(56, 56);
   artwork->setBackgroundColor(surfaceRaised());
   artwork->setCornerRadius(5);
-  artwork->setScalingType(brls::ImageScalingType::FIT);
+  artwork->setScalingType(brls::ImageScalingType::FILL);
   addView(artwork);
 
   auto* text = new brls::Box();
@@ -1053,7 +1235,7 @@ TrackRow::TrackRow()
   }));
 
   // [A] Reproducir / Abrir en el footer de Borealis
-  registerAction("Reproducir", brls::BUTTON_A, [this](brls::View*) {
+  registerAction(switube::tr("action.play"), brls::BUTTON_A, [this](brls::View*) {
     if (onSelected) onSelected();
     return true;
   });
@@ -1110,9 +1292,9 @@ void TrackRow::setTrack(const switube::YtTrack& track, size_t index,
     if (downloadBadge) {
       downloadBadge->setVisibility(brls::Visibility::VISIBLE);
     }
-    updateActionHint(brls::BUTTON_A, "Reproducir");
+    updateActionHint(brls::BUTTON_A, switube::tr("action.play"));
     if (downloadActionId_ == ACTION_NONE) {
-      downloadActionId_ = registerAction("Descargar", brls::BUTTON_X, [this](brls::View*) {
+      downloadActionId_ = registerAction(switube::tr("action.download"), brls::BUTTON_X, [this](brls::View*) {
         handleDownloadToggle();
         return true;
       });
@@ -1122,7 +1304,7 @@ void TrackRow::setTrack(const switube::YtTrack& track, size_t index,
     if (downloadBadge) {
       downloadBadge->setVisibility(brls::Visibility::GONE);
     }
-    updateActionHint(brls::BUTTON_A, "Abrir");
+    updateActionHint(brls::BUTTON_A, switube::tr("action.open"));
     if (downloadActionId_ != ACTION_NONE) {
       unregisterAction(downloadActionId_);
       downloadActionId_ = ACTION_NONE;
@@ -1155,7 +1337,9 @@ void TrackRow::updateDownloadStatus() {
   }
 
   // Actualiza el texto de accion en el menu inferior de Borealis dinamicamente
-  std::string hint = downloaded ? "Eliminar descarga" : (downloading ? "Descargando..." : "Descargar");
+  std::string hint = downloaded ? switube::tr("action.delete_download")
+                                : (downloading ? switube::tr("action.downloading")
+                                               : switube::tr("action.download"));
   updateActionHint(brls::BUTTON_X, hint);
   if (this->isFocused()) {
     auto token = alive_;

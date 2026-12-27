@@ -1,9 +1,11 @@
 #include <borealis/core/touch/tap_gesture.hpp>
 #include "tabs.hpp"
+#include "mini_player.hpp"
 #include "download_manager.hpp"
 
 #include <thread>
 #include <chrono>
+#include <cmath>
 #include "ui_helpers.hpp"
 #include "NXConsoleLog.h"
 #include "thread_helper.hpp"
@@ -1295,29 +1297,32 @@ NowPlayingTab::NowPlayingTab() : alive(std::make_shared<std::atomic_bool>(true))
   body->setAlignItems(brls::AlignItems::CENTER);
   body->setJustifyContent(brls::JustifyContent::CENTER);
 
-  // Columna izquierda: Carátula de Álbum (+ título/artista en modo Letras)
+  // Columna izquierda (Estilo Aeri): Carátula grande + título/artista debajo
   auto* leftCol = new brls::Box();
   leftCol->setAxis(brls::Axis::COLUMN);
   leftCol->setAlignItems(brls::AlignItems::CENTER);
   leftCol->setWidth(340);
+  leftCol->setClipsToBounds(true);
 
   artwork = new brls::Image();
-  artwork->setDimensions(340, 340);
+  artwork->setDimensions(330, 330);
   artwork->setCornerRadius(18);
   artwork->setBackgroundColor(swui::surfaceRaised());
-  artwork->setScalingType(brls::ImageScalingType::FIT);
+  artwork->setScalingType(brls::ImageScalingType::FILL);
   leftCol->addView(artwork);
 
-  leftTrackTitle = swui::makeLabel("", 21, swui::textPrimary(), true);
+  leftTrackTitle = swui::makeLabel(tr("now_playing.no_playback"), 20, swui::textPrimary(), false);
+  leftTrackTitle->setWidth(330);
+  leftTrackTitle->setMaxWidth(330);
   leftTrackTitle->setHorizontalAlign(brls::HorizontalAlign::CENTER);
   leftTrackTitle->setMarginTop(14);
-  leftTrackTitle->setVisibility(brls::Visibility::GONE);
   leftCol->addView(leftTrackTitle);
 
-  leftTrackArtist = swui::makeLabel("", 15, swui::textSecondary(), true);
+  leftTrackArtist = swui::makeLabel(tr("now_playing.choose_track"), 14, swui::textSecondary(), false);
+  leftTrackArtist->setWidth(330);
+  leftTrackArtist->setMaxWidth(330);
   leftTrackArtist->setHorizontalAlign(brls::HorizontalAlign::CENTER);
   leftTrackArtist->setMarginTop(4);
-  leftTrackArtist->setVisibility(brls::Visibility::GONE);
   leftCol->addView(leftTrackArtist);
 
   statusRow = new brls::Box();
@@ -1325,231 +1330,36 @@ NowPlayingTab::NowPlayingTab() : alive(std::make_shared<std::atomic_bool>(true))
   statusRow->setAlignItems(brls::AlignItems::CENTER);
   statusRow->setJustifyContent(brls::JustifyContent::CENTER);
   statusRow->setWidth(340);
-  statusRow->setMarginTop(14);
+  statusRow->setMarginTop(10);
 
-  deviceLabel = swui::makeLabel("Switch Audio (48 kHz)", 13, nvgRGB(145, 150, 160), true);
+  deviceLabel = swui::makeLabel("Switch Audio (48 kHz)", 12, nvgRGBA(200, 200, 210, 140), true);
   statusRow->addView(deviceLabel);
   leftCol->addView(statusRow);
 
   body->addView(leftCol);
 
-  // Columna derecha: Título, Artista, Scrubber y Controles (o panel de Letras al pulsar Letras)
+  // Columna derecha (Estilo Aeri): solo Letras sincronizadas — sin controles duplicados del MiniPlayer
   auto* rightCol = new brls::Box();
   rightCol->setAxis(brls::Axis::COLUMN);
-  rightCol->setWidth(460);
-  rightCol->setMarginLeft(40);
+  rightCol->setWidth(490);
+  rightCol->setHeight(440);
+  rightCol->setMarginLeft(44);
   rightCol->setJustifyContent(brls::JustifyContent::CENTER);
 
-  playerRightBox = new brls::Box();
-  playerRightBox->setAxis(brls::Axis::COLUMN);
-  playerRightBox->setWidth(460);
-  playerRightBox->setJustifyContent(brls::JustifyContent::CENTER);
-
-  contextLabel = swui::makeLabel(tr("now_playing.context_from"), 14, nvgRGB(160, 165, 175), true);
-  contextLabel->setMarginBottom(10);
-  playerRightBox->addView(contextLabel);
-
-  titleLabel = swui::makeLabel(tr("now_playing.no_playback"), 30, swui::textPrimary(), true);
-  titleLabel->setMarginBottom(8);
-  playerRightBox->addView(titleLabel);
-
-  artistLabel = swui::makeLabel(tr("now_playing.choose_track"), 19, swui::textSecondary(), true);
-  artistLabel->setMarginBottom(26);
-  playerRightBox->addView(artistLabel);
-
-  // Barra de progreso y scrubber interactivo
-  progressBar = new MusicProgressBar();
-  playerRightBox->addView(progressBar);
-
-  auto* timeRow = new brls::Box();
-  timeRow->setAxis(brls::Axis::ROW);
-  timeRow->setJustifyContent(brls::JustifyContent::SPACE_BETWEEN);
-  timeRow->setMarginTop(4);
-  timeRow->setMarginBottom(24);
-
-  elapsedLabel = swui::makeLabel("0:00", 14, swui::textSecondary(), true);
-  remainingLabel = swui::makeLabel("0:00", 14, swui::textSecondary(), true);
-  timeRow->addView(elapsedLabel);
-  timeRow->addView(remainingLabel);
-  playerRightBox->addView(timeRow);
-
-  // Botones de reproducción principales
-  auto* controls = new brls::Box();
-  controls->setAxis(brls::Axis::ROW);
-  controls->setAlignItems(brls::AlignItems::CENTER);
-  controls->setJustifyContent(brls::JustifyContent::CENTER);
-
-  shuffleBtn = swui::makeShuffleButton(
-      [](brls::View*) {
-        switube::YtEngine::getInstance().toggleShuffle();
-        return true;
-      },
-      &shuffleIcon);
-  shuffleBtn->setWidth(52);
-  shuffleBtn->setHeight(46);
-  shuffleBtn->setCornerRadius(23);
-  shuffleBtn->setHighlightCornerRadius(23);
-  shuffleBtn->setMarginRight(12);
-
-  prevBtn = swui::makePrevButton([](brls::View*) {
-    switube::YtEngine::getInstance().previous();
-    return true;
-  });
-  prevBtn->setWidth(72);
-  prevBtn->setHeight(50);
-  prevBtn->setCornerRadius(25);
-  prevBtn->setMarginRight(14);
-
-  playBtn = swui::makePlayPauseButton(
-      [](brls::View*) {
-        switube::YtEngine::getInstance().playPause();
-        return true;
-      },
-      &playPauseIcon, true);
-  playBtn->setWidth(92);
-  playBtn->setHeight(56);
-  playBtn->setCornerRadius(28);
-  playBtn->setMarginRight(14);
-
-  nextBtn = swui::makeNextButton([](brls::View*) {
-    switube::YtEngine::getInstance().next();
-    return true;
-  });
-  nextBtn->setWidth(72);
-  nextBtn->setHeight(50);
-  nextBtn->setCornerRadius(25);
-  nextBtn->setMarginRight(12);
-
-  repeatBtn = swui::makeRepeatButton(
-      [](brls::View*) {
-        switube::YtEngine::getInstance().cycleRepeatMode();
-        return true;
-      },
-      &repeatIcon);
-  repeatBtn->setWidth(52);
-  repeatBtn->setHeight(46);
-  repeatBtn->setCornerRadius(23);
-  repeatBtn->setHighlightCornerRadius(23);
-
-  controls->addView(shuffleBtn);
-  controls->addView(prevBtn);
-  controls->addView(playBtn);
-  controls->addView(nextBtn);
-  controls->addView(repeatBtn);
-  playerRightBox->addView(controls);
-
-  auto* actionRow = new brls::Box();
-  actionRow->setAxis(brls::Axis::ROW);
-  actionRow->setAlignItems(brls::AlignItems::CENTER);
-  actionRow->setJustifyContent(brls::JustifyContent::CENTER);
-  actionRow->setMarginTop(14);
-
-  favBtn = new brls::Box();
-  favBtn->setFocusable(true);
-  favBtn->setWidth(64);
-  favBtn->setHeight(46);
-  favBtn->setCornerRadius(23);
-  favBtn->setHighlightCornerRadius(23);
-  favBtn->setBackgroundColor(swui::surfaceRaised());
-  favBtn->setAlignItems(brls::AlignItems::CENTER);
-  favBtn->setJustifyContent(brls::JustifyContent::CENTER);
-  favBtn->addGestureRecognizer(new brls::TapGestureRecognizer(favBtn));
-
-  favBtnLabel = swui::makeLabel("♡", 22, swui::textPrimary(), true);
-  favBtn->addView(favBtnLabel);
-
-  favBtn->registerClickAction([](brls::View*) {
-    switube::YtEngine::getInstance().toggleFavoriteCurrent();
-    return true;
-  });
-  favBtn->registerAction("Me gusta", brls::BUTTON_A, [](brls::View*) {
-    switube::YtEngine::getInstance().toggleFavoriteCurrent();
-    return true;
-  });
-
-  downloadBtn = new brls::Box();
-  downloadBtn->setFocusable(true);
-  downloadBtn->setWidth(64);
-  downloadBtn->setHeight(46);
-  downloadBtn->setCornerRadius(23);
-  downloadBtn->setHighlightCornerRadius(23);
-  downloadBtn->setBackgroundColor(swui::surfaceRaised());
-  downloadBtn->setAlignItems(brls::AlignItems::CENTER);
-  downloadBtn->setJustifyContent(brls::JustifyContent::CENTER);
-  downloadBtn->setMarginLeft(14);
-  downloadBtn->addGestureRecognizer(new brls::TapGestureRecognizer(downloadBtn));
-
-  downloadBadge = new swui::DownloadBadge(28.0f);
-  downloadBtn->addView(downloadBadge);
-
-  downloadBtn->registerClickAction([this](brls::View*) {
-    handleDownloadCurrentTrack();
-    return true;
-  });
-  downloadBtn->registerAction("Descargar", brls::BUTTON_A, [this](brls::View*) {
-    handleDownloadCurrentTrack();
-    return true;
-  });
-
-  lyricsBtn = swui::makeActionButton(
-      tr("now_playing.lyrics"),
-      [this](brls::View*) {
-        handleShowLyrics();
-        return true;
-      },
-      false, &lyricsBtnLabel);
-  lyricsBtn->setHeight(46);
-  lyricsBtn->setCornerRadius(23);
-  lyricsBtn->setHighlightCornerRadius(23);
-  lyricsBtn->setMarginLeft(12);
-
-  screenOffBtn = swui::makeActionButton(
-      tr("now_playing.screen_off"),
-      [](brls::View*) {
-        switube::ScreenOffManager::getInstance().activateNow();
-        return true;
-      },
-      false, &screenOffBtnLabel);
-  screenOffBtn->setHeight(46);
-  screenOffBtn->setCornerRadius(23);
-  screenOffBtn->setHighlightCornerRadius(23);
-  screenOffBtn->setMarginLeft(12);
-
-  actionRow->addView(favBtn);
-  actionRow->addView(downloadBtn);
-  actionRow->addView(lyricsBtn);
-  actionRow->addView(screenOffBtn);
-  playerRightBox->addView(actionRow);
-  rightCol->addView(playerRightBox);
-
-  // Panel derecho alternativo de Letras (reemplaza controles al activar Letras)
   lyricsRightBox = new brls::Box();
   lyricsRightBox->setAxis(brls::Axis::COLUMN);
-  lyricsRightBox->setWidth(460);
-  lyricsRightBox->setHeight(430);
-  lyricsRightBox->setVisibility(brls::Visibility::GONE);
+  lyricsRightBox->setWidth(490);
+  lyricsRightBox->setHeight(440);
+  lyricsRightBox->setVisibility(brls::Visibility::VISIBLE);
 
   auto* lyricsTopRow = new brls::Box();
   lyricsTopRow->setAxis(brls::Axis::ROW);
   lyricsTopRow->setAlignItems(brls::AlignItems::CENTER);
   lyricsTopRow->setJustifyContent(brls::JustifyContent::SPACE_BETWEEN);
-  lyricsTopRow->setMarginBottom(10);
+  lyricsTopRow->setMarginBottom(12);
 
-  lyricsSourceLabel = swui::makeLabel(tr("now_playing.lyrics_loading"), 13, swui::accent(), true);
+  lyricsSourceLabel = swui::makeLabel("", 13, nvgRGBA(255, 255, 255, 165), true);
   lyricsTopRow->addView(lyricsSourceLabel);
-
-  closeLyricsBtn = swui::makeActionButton(
-      tr("now_playing.lyrics_close"),
-      [this](brls::View*) {
-        setLyricsMode(false);
-        return true;
-      },
-      false, &closeLyricsBtnLabel);
-  closeLyricsBtn->setWidth(116);
-  closeLyricsBtn->setHeight(34);
-  closeLyricsBtn->setCornerRadius(17);
-  closeLyricsBtn->setHighlightCornerRadius(17);
-  lyricsTopRow->addView(closeLyricsBtn);
   lyricsRightBox->addView(lyricsTopRow);
 
   lyricsScroller = new brls::ScrollingFrame();
@@ -1559,7 +1369,7 @@ NowPlayingTab::NowPlayingTab() : alive(std::make_shared<std::atomic_bool>(true))
 
   lyricsContent = new brls::Box();
   lyricsContent->setAxis(brls::Axis::COLUMN);
-  lyricsContent->setPadding(4, 6, 42, 6);
+  lyricsContent->setPadding(6, 6, 48, 6);
   lyricsScroller->setContentView(lyricsContent);
   lyricsRightBox->addView(lyricsScroller);
 
@@ -1568,12 +1378,19 @@ NowPlayingTab::NowPlayingTab() : alive(std::make_shared<std::atomic_bool>(true))
   body->addView(rightCol);
   addView(body);
 
+  lyricsMode = true;
+
+  // Atajo Joy-Con: si navegas por las letras y pulsas B, vuelve directo a Play/Pausa del MiniPlayer
   registerAction(
       "Controles", brls::BUTTON_B,
       [this](brls::View*) {
-        if (lyricsMode) {
-          setLyricsMode(false);
-          return true;
+        if (lyricsScroller && lyricsScroller->isChildFocused()) {
+          if (auto* mp = MiniPlayer::activeInstance()) {
+            if (auto* play = mp->getPlayButton()) {
+              brls::Application::giveFocus(play);
+              return true;
+            }
+          }
         }
         return false;
       },
@@ -1619,12 +1436,12 @@ NowPlayingTab::NowPlayingTab() : alive(std::make_shared<std::atomic_bool>(true))
       },
       true, true);
 
-  registerAction("Descargar", brls::BUTTON_X, [this](brls::View*) {
+  registerAction(tr("action.download"), brls::BUTTON_X, [this](brls::View*) {
     handleDownloadCurrentTrack();
     return true;
   });
 
-  registerAction("Me gusta", brls::BUTTON_Y, [](brls::View*) {
+  registerAction(tr("action.like"), brls::BUTTON_Y, [](brls::View*) {
     switube::YtEngine::getInstance().toggleFavoriteCurrent();
     return true;
   });
@@ -1654,9 +1471,6 @@ NowPlayingTab::NowPlayingTab() : alive(std::make_shared<std::atomic_bool>(true))
 
 NowPlayingTab::~NowPlayingTab() {
   alive->store(false);
-  if (lyricsMode) {
-    switube::ScreenOffManager::getInstance().setIdleInhibited(false);
-  }
   switube::YtEngine::getInstance().removeObserver(observerId);
   switube::I18n::getInstance().removeObserver(i18nObserverId);
   if (downloadObsId != 0) {
@@ -1850,8 +1664,11 @@ void NowPlayingTab::handleShowLyrics() {
 }
 
 brls::View* NowPlayingTab::getDefaultFocus() {
-  if (lyricsMode && closeLyricsBtn) return closeLyricsBtn;
-  if (playBtn) return playBtn;
+  // Al entrar a En reproducción con Joy-Con, caer directo en Play/Pausa del MiniPlayer
+  // para navegar fácilmente por ♡ / Descarga / Aleatorio / Anterior / Play / Siguiente / Repetir / AOD
+  if (auto* mp = MiniPlayer::activeInstance()) {
+    if (auto* play = mp->getPlayButton()) return play;
+  }
   return brls::Box::getDefaultFocus();
 }
 
@@ -1909,10 +1726,13 @@ void NowPlayingTab::draw(NVGcontext* vg, float x, float y, float width, float he
       for (size_t i = 0; i < lyricsRowLabels.size(); ++i) {
         int idx = static_cast<int>(i);
         if (idx == activeLyricIndex) {
-          lyricsRowLabels[i]->setTextColor(swui::textPrimary());
-          lyricsRowBoxes[i]->setBackgroundColor(nvgRGBA(255, 45, 60, 48));
-        } else if (activeLyricIndex >= 0 && idx < activeLyricIndex) {
-          lyricsRowLabels[i]->setTextColor(nvgRGB(122, 128, 140));
+          // Estilo ytm-rs / Apple Music: línea activa blanca brillante sin caja roja pesada
+          lyricsRowLabels[i]->setTextColor(nvgRGBA(255, 255, 255, 255));
+          lyricsRowBoxes[i]->setBackgroundColor(nvgRGBA(255, 255, 255, 26));
+        } else if (activeLyricIndex >= 0) {
+          int dist = std::abs(idx - activeLyricIndex);
+          uint8_t alpha = (dist == 1) ? 165 : (dist == 2 ? 120 : 82);
+          lyricsRowLabels[i]->setTextColor(nvgRGBA(232, 230, 238, alpha));
           lyricsRowBoxes[i]->setBackgroundColor(nvgRGBA(0, 0, 0, 0));
         } else {
           lyricsRowLabels[i]->setTextColor(swui::textSecondary());
@@ -2037,37 +1857,34 @@ void NowPlayingTab::draw(NVGcontext* vg, float x, float y, float width, float he
   nvgFillPaint(vg, baseGrad);
   nvgFill(vg);
 
-  int tex = artwork ? artwork->getTexture() : 0;
-  if (tex > 0) {
+  int bgTex = (blurBgTexture > 0) ? blurBgTexture : (artwork ? artwork->getTexture() : 0);
+  if (bgTex > 0) {
     nvgIntersectScissor(vg, x, y, width, height);
-    float side = std::max(width, height);
-    float imgX = x + (width - side) * 0.5f;
-    float imgY = y + (height - side) * 0.5f;
+    static const auto startTp = std::chrono::steady_clock::now();
+    float tSec = std::chrono::duration<float>(std::chrono::steady_clock::now() - startTp).count();
+    float driftX = std::sin(tSec * 0.16f) * 32.0f;
+    float driftY = std::cos(tSec * 0.12f) * 24.0f;
+    float pad = 70.0f;
+    float imgX = x - pad + driftX;
+    float imgY = y - pad + driftY;
+    float imgW = width + pad * 2.0f;
+    float imgH = height + pad * 2.0f;
 
-    // Carátula ambiental recortada exactamente a las esquinas redondeadas del card
-    NVGpaint imgPaint = nvgImagePattern(vg, imgX, imgY, side, side, 0.0f, tex, 0.24f);
+    // Fondo ambiental difuminado real estilo Aeri (textura 16x16 con filtrado bilineal GPU a 60 FPS)
+    float alpha = (blurBgTexture > 0) ? 0.92f : 0.16f;
+    NVGpaint imgPaint = nvgImagePattern(vg, imgX, imgY, imgW, imgH, 0.0f, bgTex, alpha);
     nvgBeginPath(vg);
     nvgRoundedRect(vg, x, y, width, height, r);
     nvgFillPaint(vg, imgPaint);
     nvgFill(vg);
 
-    // Degradado interno carmesí -> obsidiana
+    // Viñeta muy sutil para que el texto blanco de las letras flote con máximo contraste
     NVGpaint darkOverlay = nvgLinearGradient(vg, x, y, x, y + height,
-                                             nvgRGBA(24, 8, 12, 145),
-                                             nvgRGBA(10, 10, 14, 235));
+                                             nvgRGBA(8, 8, 14, 55),
+                                             nvgRGBA(8, 8, 14, 115));
     nvgBeginPath(vg);
     nvgRoundedRect(vg, x, y, width, height, r);
     nvgFillPaint(vg, darkOverlay);
-    nvgFill(vg);
-
-    // Viñeta radial suave enfocada en la carátula
-    NVGpaint radialVignette = nvgRadialGradient(vg, x + width * 0.30f, y + height * 0.48f,
-                                                height * 0.20f, width * 0.78f,
-                                                nvgRGBA(0, 0, 0, 15),
-                                                nvgRGBA(8, 8, 12, 185));
-    nvgBeginPath(vg);
-    nvgRoundedRect(vg, x, y, width, height, r);
-    nvgFillPaint(vg, radialVignette);
     nvgFill(vg);
   }
 
@@ -2107,47 +1924,22 @@ void NowPlayingTab::refresh() {
 
   if (!now.id.empty()) {
     std::string artistDisplay = now.artist.empty() ? tr("now_playing.artist_fallback") : now.artist;
-    contextLabel->setText(tr("now_playing.context_from"));
-    titleLabel->setText(now.title);
-    artistLabel->setText(artistDisplay);
     if (leftTrackTitle) leftTrackTitle->setText(now.title);
     if (leftTrackArtist) leftTrackArtist->setText(artistDisplay);
-    if (lyricsMode && now.id != lyricsTrackId) {
+    if (now.id != lyricsTrackId) {
       loadLyricsForTrack(now.id, now.title, artistDisplay, now.durationMs);
-    }
-
-    std::string posStr = swui::formatDuration(now.positionMs);
-    std::string durStr = swui::formatDuration(now.durationMs);
-    if (posStr.empty()) posStr = "0:00";
-    if (durStr.empty()) durStr = "0:00";
-    elapsedLabel->setText(posStr);
-
-    if (now.durationMs > now.positionMs) {
-      uint32_t remMs = now.durationMs - now.positionMs;
-      remainingLabel->setText("-" + swui::formatDuration(remMs));
-    } else {
-      remainingLabel->setText(durStr);
-    }
-
-    if (now.durationMs > 0) {
-      progressBar->setProgress((float)now.positionMs / (float)now.durationMs);
-    } else {
-      progressBar->setProgress(0.0f);
-    }
-
-    if (playPauseIcon) {
-      playPauseIcon->setPlaying(state == switube::PlaybackState::Playing);
     }
 
     if (!now.imageUrl.empty() && now.imageUrl != loadedArtworkUrl) {
       loadedArtworkUrl = now.imageUrl;
       swui::loadRemoteImage(artwork, now.imageUrl, 544);
-    }
-
-    if (favBtn && favBtnLabel) {
-      favBtn->setVisibility(brls::Visibility::VISIBLE);
-      favBtnLabel->setText(now.isFavorite ? "♥" : "♡");
-      favBtnLabel->setTextColor(now.isFavorite ? swui::accent() : swui::textPrimary());
+      auto token = alive;
+      std::string urlCopy = now.imageUrl;
+      swui::loadAmbientBlurTexture(now.imageUrl, 544, [this, token, urlCopy](int tex) {
+        if (token->load() && loadedArtworkUrl == urlCopy) {
+          blurBgTexture = tex;
+        }
+      });
     }
 
     if (downloadBtn && downloadBadge) {
@@ -2164,7 +1956,9 @@ void NowPlayingTab::refresh() {
         downloadBadge->setState(swui::DownloadVisualState::NotDownloaded);
       }
 
-      std::string hint = downloaded ? "Eliminar descarga" : (downloading ? "Descargando..." : "Descargar");
+      std::string hint = downloaded ? tr("action.delete_download")
+                                    : (downloading ? tr("action.downloading")
+                                                   : tr("action.download"));
       if (hint != lastDownloadHint) {
         lastDownloadHint = hint;
         updateActionHint(brls::BUTTON_X, hint);
@@ -2173,24 +1967,16 @@ void NowPlayingTab::refresh() {
         }
       }
     }
-    if (lyricsBtn) {
-      lyricsBtn->setVisibility(brls::Visibility::VISIBLE);
-    }
   } else {
-    if (lyricsMode) setLyricsMode(false);
     lyricsTrackId.clear();
-    if (leftTrackTitle) leftTrackTitle->setText("");
-    if (leftTrackArtist) leftTrackArtist->setText("");
-    if (favBtn) favBtn->setVisibility(brls::Visibility::GONE);
-    if (downloadBtn) downloadBtn->setVisibility(brls::Visibility::GONE);
-    if (lyricsBtn) lyricsBtn->setVisibility(brls::Visibility::GONE);
-    contextLabel->setText(tr("now_playing.title"));
-    titleLabel->setText(tr("now_playing.no_playback"));
-    artistLabel->setText(tr("now_playing.choose_track"));
-    elapsedLabel->setText("0:00");
-    remainingLabel->setText("0:00");
-    progressBar->setProgress(0.0f);
-    if (playPauseIcon) playPauseIcon->setPlaying(false);
+    loadedArtworkUrl.clear();
+    blurBgTexture = 0;
+    if (leftTrackTitle) leftTrackTitle->setText(tr("now_playing.no_playback"));
+    if (leftTrackArtist) leftTrackArtist->setText(tr("now_playing.choose_track"));
+    if (lyricsSourceLabel) lyricsSourceLabel->setText("");
+    if (lyricsContent) {
+      swui::safeClearViews(lyricsContent, this);
+    }
   }
 }
 

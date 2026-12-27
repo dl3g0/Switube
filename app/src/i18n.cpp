@@ -217,6 +217,26 @@ const std::unordered_map<std::string, std::pair<const char*, const char*>> kTran
     {"state.stopped", {"DETENIDO", "STOPPED"}},
     {"state.error", {"ERROR", "ERROR"}},
 
+    // Action hints & controls
+    {"action.play", {"Reproducir", "Play"}},
+    {"action.play_short", {"Play", "Play"}},
+    {"action.pause", {"Pausa", "Pause"}},
+    {"action.play_pause", {"Play / Pausa", "Play / Pause"}},
+    {"action.previous", {"Anterior", "Previous"}},
+    {"action.next", {"Siguiente", "Next"}},
+    {"action.open", {"Abrir", "Open"}},
+    {"action.like", {"Me gusta", "Like"}},
+    {"action.download", {"Descargar", "Download"}},
+    {"action.downloading", {"Descargando...", "Downloading..."}},
+    {"action.delete_download", {"Eliminar descarga", "Delete download"}},
+    {"action.shuffle", {"Aleatorio", "Shuffle"}},
+    {"action.shuffle_off", {"Desactivar aleatorio", "Disable shuffle"}},
+    {"action.repeat", {"Repetir", "Repeat"}},
+    {"action.repeat_off", {"Repetir: No", "Repeat: Off"}},
+    {"action.repeat_all", {"Repetir: Todas", "Repeat: All"}},
+    {"action.repeat_one", {"Repetir: Una", "Repeat: One"}},
+    {"state.loading_playlist", {"Cargando lista...", "Loading playlist..."}},
+
     // Common
     {"common.nothing_here", {"Nada por aquí aún", "Nothing here yet"}},
     {"now_playing.artist_fallback", {"YouTube Music", "YouTube Music"}}

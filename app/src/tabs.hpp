@@ -219,6 +219,7 @@ class NowPlayingTab : public brls::Box {
   std::vector<brls::Label*> lyricsRowLabels;
 
   std::string loadedArtworkUrl;
+  int blurBgTexture = 0;
   std::string lastDownloadHint;
   size_t observerId = 0;
   size_t i18nObserverId = 0;

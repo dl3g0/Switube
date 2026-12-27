@@ -1,99 +1,296 @@
 #include "mini_player.hpp"
 
+#include <borealis/core/touch/pan_gesture.hpp>
 #include "ui_helpers.hpp"
 #include "download_manager.hpp"
+#include "screen_off.hpp"
 #include "i18n.hpp"
+
+namespace {
+MiniPlayer* gActiveMiniPlayer = nullptr;
+
+class MoonIcon : public brls::View {
+ public:
+  explicit MoonIcon(float size = 18.0f) {
+    setDimensions(size, size);
+    setFocusable(false);
+  }
+
+  void draw(NVGcontext* vg, float x, float y, float width, float height,
+            brls::Style, brls::FrameContext*) override {
+    const float cx = x + width * 0.5f;
+    const float cy = y + height * 0.5f;
+    const float r = std::min(width, height) * 0.42f;
+    nvgSave(vg);
+    nvgBeginPath(vg);
+    nvgArc(vg, cx, cy, r, 0.4f, 5.2f, NVG_CW);
+    nvgArc(vg, cx + r * 0.42f, cy - r * 0.22f, r * 0.72f, 4.9f, 0.7f, NVG_CCW);
+    nvgClosePath(vg);
+    nvgFillColor(vg, nvgRGBA(230, 228, 236, 220));
+    nvgFill(vg);
+    nvgRestore(vg);
+  }
+};
+}  // namespace
 
 MiniPlayer::MiniPlayer()
     : alive(std::make_shared<std::atomic_bool>(true)) {
+  gActiveMiniPlayer = this;
   setAxis(brls::Axis::ROW);
   setAlignItems(brls::AlignItems::CENTER);
-  setHeight(76);
-  setMargins(4, 24, 10, 24);
-  setPadding(8, 22, 10, 18);
-  setCornerRadius(16);
+  setJustifyContent(brls::JustifyContent::SPACE_BETWEEN);
+  setHeight(74);
+  setMargins(0, 0, 0, 0);
+  setPadding(10, 20, 8, 18);
+  setCornerRadius(0);
   setBackgroundColor(nvgRGBA(0, 0, 0, 0));
 
+  // ---------------- ZONA IZQUIERDA (Estilo Aeri): Carátula + Info + Like + Descarga ----------------
+  auto* leftZone = new brls::Box();
+  leftZone->setAxis(brls::Axis::ROW);
+  leftZone->setAlignItems(brls::AlignItems::CENTER);
+  leftZone->setWidth(365);
+
   artwork = new brls::Image();
-  artwork->setDimensions(62, 62);
+  artwork->setDimensions(52, 52);
   artwork->setCornerRadius(6);
   artwork->setBackgroundColor(swui::surfaceRaised());
-  artwork->setScalingType(brls::ImageScalingType::FIT);
-  addView(artwork);
+  artwork->setScalingType(brls::ImageScalingType::FILL);
+  leftZone->addView(artwork);
 
   auto* text = new brls::Box();
   text->setAxis(brls::Axis::COLUMN);
   text->setGrow(1.0f);
-  text->setMarginLeft(14);
-  title = swui::makeLabel("Switube", 18, swui::textPrimary(), true);
-  subtitle = swui::makeLabel(switube::tr("mini_player.default_subtitle"), 14,
+  text->setMarginLeft(12);
+  text->setMarginRight(10);
+  title = swui::makeLabel("Switube", 15, swui::textPrimary(), true);
+  subtitle = swui::makeLabel(switube::tr("mini_player.default_subtitle"), 12,
                              swui::textSecondary(), true);
-  subtitle->setMarginTop(3);
+  subtitle->setMarginTop(2);
   text->addView(title);
   text->addView(subtitle);
-  addView(text);
+  leftZone->addView(text);
 
-  state = swui::makeLabel(switube::tr("state.ready"), 13, swui::accent(), true);
-  state->setMarginRight(12);
-  addView(state);
+  favBtn = new brls::Box();
+  favBtn->setFocusable(true);
+  favBtn->setAxis(brls::Axis::ROW);
+  favBtn->setAlignItems(brls::AlignItems::CENTER);
+  favBtn->setJustifyContent(brls::JustifyContent::CENTER);
+  favBtn->setDimensions(36, 36);
+  favBtn->setCornerRadius(18);
+  favBtn->setHighlightCornerRadius(18);
+  favBtn->setBackgroundColor(nvgRGBA(255, 255, 255, 14));
+  favBtn->setMarginRight(8);
+  favBtn->addGestureRecognizer(new brls::TapGestureRecognizer(favBtn));
+  favBtnLabel = swui::makeLabel("♡", 19, swui::textSecondary(), true);
+  favBtn->addView(favBtnLabel);
+  favBtn->registerClickAction([](brls::View*) {
+    switube::YtEngine::getInstance().toggleFavoriteCurrent();
+    return true;
+  });
+  favBtn->registerAction(switube::tr("action.like"), brls::BUTTON_A, [](brls::View*) {
+    switube::YtEngine::getInstance().toggleFavoriteCurrent();
+    return true;
+  });
+  leftZone->addView(favBtn);
 
   downloadBtn = new brls::Box();
   downloadBtn->setFocusable(true);
   downloadBtn->setAxis(brls::Axis::ROW);
   downloadBtn->setAlignItems(brls::AlignItems::CENTER);
   downloadBtn->setJustifyContent(brls::JustifyContent::CENTER);
-  downloadBtn->setWidth(46);
-  downloadBtn->setHeight(46);
-  downloadBtn->setCornerRadius(23);
-  downloadBtn->setHighlightCornerRadius(23);
-  downloadBtn->setBackgroundColor(swui::surfaceRaised());
-  downloadBtn->setMarginRight(14);
+  downloadBtn->setDimensions(36, 36);
+  downloadBtn->setCornerRadius(18);
+  downloadBtn->setHighlightCornerRadius(18);
+  downloadBtn->setBackgroundColor(nvgRGBA(255, 255, 255, 14));
   downloadBtn->addGestureRecognizer(new brls::TapGestureRecognizer(downloadBtn));
-
-  downloadBadge = new swui::DownloadBadge(26.0f);
+  downloadBadge = new swui::DownloadBadge(20.0f);
   downloadBtn->addView(downloadBadge);
-
   downloadBtn->registerClickAction([this](brls::View*) {
     handleDownloadCurrentTrack();
     return true;
   });
-  downloadBtn->registerAction("Descargar", brls::BUTTON_A, [this](brls::View*) {
+  downloadBtn->registerAction(switube::tr("action.download"), brls::BUTTON_A, [this](brls::View*) {
     handleDownloadCurrentTrack();
     return true;
   });
-  addView(downloadBtn);
+  leftZone->addView(downloadBtn);
 
-    auto* previous = swui::makePrevButton([](brls::View*) {
+  addView(leftZone);
+
+  // ---------------- ZONA CENTRAL (Estilo Aeri): Único lugar para controles de transporte ----------------
+  auto* centerZone = new brls::Box();
+  centerZone->setAxis(brls::Axis::ROW);
+  centerZone->setAlignItems(brls::AlignItems::CENTER);
+  centerZone->setJustifyContent(brls::JustifyContent::CENTER);
+  centerZone->setGrow(1.0f);
+
+  shuffleBtn = swui::makeShuffleButton(
+      [](brls::View*) {
+        switube::YtEngine::getInstance().toggleShuffle();
+        return true;
+      },
+      &shuffleIcon);
+  shuffleBtn->setDimensions(38, 38);
+  shuffleBtn->setCornerRadius(19);
+  shuffleBtn->setHighlightCornerRadius(19);
+  shuffleBtn->setBackgroundColor(nvgRGBA(255, 255, 255, 0));
+  shuffleBtn->setMarginRight(10);
+  shuffleBtn->registerAction(switube::tr("action.shuffle"), brls::BUTTON_A, [](brls::View*) {
+    switube::YtEngine::getInstance().toggleShuffle();
+    return true;
+  });
+
+  auto* previous = swui::makePrevButton([](brls::View*) {
     switube::YtEngine::getInstance().previous();
     return true;
   });
-  previous->setWidth(54);
-  previous->setHeight(46);
-  previous->setCornerRadius(23);
+  previous->setDimensions(40, 40);
+  previous->setCornerRadius(20);
+  previous->setHighlightCornerRadius(20);
+  previous->setBackgroundColor(nvgRGBA(255, 255, 255, 0));
   previous->setMarginRight(10);
+  previous->registerAction(switube::tr("action.previous"), brls::BUTTON_A, [](brls::View*) {
+    switube::YtEngine::getInstance().previous();
+    return true;
+  });
 
-  auto* play = swui::makePlayPauseButton(
+  playBtn = swui::makePlayPauseButton(
       [](brls::View*) {
         switube::YtEngine::getInstance().playPause();
         return true;
       },
       &playPauseIcon, true);
-  play->setWidth(68);
-  play->setHeight(46);
-  play->setCornerRadius(23);
-  play->setMarginRight(10);
+  playBtn->setDimensions(46, 46);
+  playBtn->setCornerRadius(23);
+  playBtn->setHighlightCornerRadius(23);
+  playBtn->setMarginRight(10);
+  playBtn->registerAction(switube::tr("action.play_short"), brls::BUTTON_A, [](brls::View*) {
+    switube::YtEngine::getInstance().playPause();
+    return true;
+  });
 
   auto* next = swui::makeNextButton([](brls::View*) {
     switube::YtEngine::getInstance().next();
     return true;
   });
-  next->setWidth(54);
-  next->setHeight(46);
-  next->setCornerRadius(23);
+  next->setDimensions(40, 40);
+  next->setCornerRadius(20);
+  next->setHighlightCornerRadius(20);
+  next->setBackgroundColor(nvgRGBA(255, 255, 255, 0));
+  next->setMarginRight(10);
+  next->registerAction(switube::tr("action.next"), brls::BUTTON_A, [](brls::View*) {
+    switube::YtEngine::getInstance().next();
+    return true;
+  });
 
-  addView(previous);
-  addView(play);
-  addView(next);
+  repeatBtn = swui::makeRepeatButton(
+      [](brls::View*) {
+        switube::YtEngine::getInstance().cycleRepeatMode();
+        return true;
+      },
+      &repeatIcon);
+  repeatBtn->setDimensions(38, 38);
+  repeatBtn->setCornerRadius(19);
+  repeatBtn->setHighlightCornerRadius(19);
+  repeatBtn->setBackgroundColor(nvgRGBA(255, 255, 255, 0));
+  repeatBtn->registerAction(switube::tr("action.repeat"), brls::BUTTON_A, [](brls::View*) {
+    switube::YtEngine::getInstance().cycleRepeatMode();
+    return true;
+  });
+
+  centerZone->addView(shuffleBtn);
+  centerZone->addView(previous);
+  centerZone->addView(playBtn);
+  centerZone->addView(next);
+  centerZone->addView(repeatBtn);
+  addView(centerZone);
+
+  // ---------------- ZONA DERECHA (Estilo Aeri): Tiempo + Pantalla apagada / AOD ----------------
+  auto* rightZone = new brls::Box();
+  rightZone->setAxis(brls::Axis::ROW);
+  rightZone->setAlignItems(brls::AlignItems::CENTER);
+  rightZone->setJustifyContent(brls::JustifyContent::FLEX_END);
+  rightZone->setWidth(240);
+
+  timeLabel = swui::makeLabel("0:00 / 0:00", 13, swui::textSecondary(), true);
+  timeLabel->setMarginRight(14);
+  rightZone->addView(timeLabel);
+
+  screenOffBtn = new brls::Box();
+  screenOffBtn->setFocusable(true);
+  screenOffBtn->setAxis(brls::Axis::ROW);
+  screenOffBtn->setAlignItems(brls::AlignItems::CENTER);
+  screenOffBtn->setJustifyContent(brls::JustifyContent::CENTER);
+  screenOffBtn->setDimensions(36, 36);
+  screenOffBtn->setCornerRadius(18);
+  screenOffBtn->setHighlightCornerRadius(18);
+  screenOffBtn->setBackgroundColor(nvgRGBA(255, 255, 255, 16));
+  screenOffBtn->addGestureRecognizer(new brls::TapGestureRecognizer(screenOffBtn));
+  screenOffBtn->addView(new MoonIcon(18.0f));
+  screenOffBtn->registerClickAction([](brls::View*) {
+    switube::ScreenOffManager::getInstance().activateNow();
+    return true;
+  });
+  screenOffBtn->registerAction(switube::tr("now_playing.screen_off"), brls::BUTTON_A, [](brls::View*) {
+    switube::ScreenOffManager::getInstance().activateNow();
+    return true;
+  });
+  rightZone->addView(screenOffBtn);
+
+  addView(rightZone);
+
+  // Scrubber táctil en el borde superior de la barra de progreso (toque y arrastre)
+  addGestureRecognizer(new brls::TapGestureRecognizer(
+      [this](brls::TapGestureStatus status, brls::Sound*) {
+        if (status.state != brls::GestureState::END) return;
+        const float vx = getX();
+        const float vy = getY();
+        const float vw = getWidth();
+        if (vw <= 0.0f) return;
+        // Zona táctil generosa de 28px alrededor de la barra superior (sin interferir con los botones)
+        if (status.position.x >= vx && status.position.x <= vx + vw &&
+            status.position.y >= vy - 10.0f && status.position.y <= vy + 18.0f) {
+          float ratio = std::clamp((status.position.x - vx) / vw, 0.0f, 1.0f);
+          auto& eng = switube::YtEngine::getInstance();
+          const auto now = eng.getNowPlaying();
+          if (!now.id.empty() && now.durationMs > 0) {
+            eng.seekTo(static_cast<uint32_t>(ratio * static_cast<float>(now.durationMs)));
+          }
+        }
+      }));
+
+  addGestureRecognizer(new brls::PanGestureRecognizer(
+      [this](brls::PanGestureStatus status, brls::Sound*) {
+        const float vx = getX();
+        const float vy = getY();
+        const float vw = getWidth();
+        if (vw <= 0.0f) return;
+
+        if (status.state == brls::GestureState::START) {
+          if (status.startPosition.y >= vy - 12.0f && status.startPosition.y <= vy + 22.0f &&
+              status.startPosition.x >= vx && status.startPosition.x <= vx + vw) {
+            const auto now = switube::YtEngine::getInstance().getNowPlaying();
+            if (!now.id.empty() && now.durationMs > 0) {
+              isScrubbing = true;
+              scrubRatio = std::clamp((status.position.x - vx) / vw, 0.0f, 1.0f);
+            }
+          }
+        } else if (status.state == brls::GestureState::STAY && isScrubbing) {
+          scrubRatio = std::clamp((status.position.x - vx) / vw, 0.0f, 1.0f);
+        } else if (status.state == brls::GestureState::END && isScrubbing) {
+          scrubRatio = std::clamp((status.position.x - vx) / vw, 0.0f, 1.0f);
+          isScrubbing = false;
+          auto& eng = switube::YtEngine::getInstance();
+          const auto now = eng.getNowPlaying();
+          if (!now.id.empty() && now.durationMs > 0) {
+            eng.seekTo(static_cast<uint32_t>(scrubRatio * static_cast<float>(now.durationMs)));
+          }
+        } else if (status.state == brls::GestureState::FAILED) {
+          isScrubbing = false;
+        }
+      },
+      brls::PanAxis::HORIZONTAL));
 
   auto token = alive;
   observerId = switube::YtEngine::getInstance().addObserver([this, token] {
@@ -113,6 +310,7 @@ MiniPlayer::MiniPlayer()
 }
 
 MiniPlayer::~MiniPlayer() {
+  if (gActiveMiniPlayer == this) gActiveMiniPlayer = nullptr;
   alive->store(false);
   switube::YtEngine::getInstance().removeObserver(observerId);
   switube::I18n::getInstance().removeObserver(i18nObserverId);
@@ -122,50 +320,71 @@ MiniPlayer::~MiniPlayer() {
   }
 }
 
+MiniPlayer* MiniPlayer::activeInstance() { return gActiveMiniPlayer; }
+
+brls::View* MiniPlayer::getDefaultFocus() {
+  if (playBtn) return playBtn;
+  return brls::Box::getDefaultFocus();
+}
+
 void MiniPlayer::draw(NVGcontext* vg, float x, float y, float width, float height,
                       brls::Style style, brls::FrameContext* ctx) {
-  const float r = 16.0f;
+  auto& engine = switube::YtEngine::getInstance();
+  const auto now = engine.getNowPlaying();
+
+  if (playPauseIcon) {
+    playPauseIcon->setPlaying(engine.getState() == switube::PlaybackState::Playing);
+    playPauseIcon->setInverted(
+        playBtn && playBtn->isFocused() &&
+        brls::Application::getInputType() == brls::InputType::GAMEPAD);
+  }
+  if (timeLabel) {
+    if (!now.id.empty() && now.durationMs > 0) {
+      uint32_t shownPosMs = isScrubbing
+          ? static_cast<uint32_t>(scrubRatio * static_cast<float>(now.durationMs))
+          : now.positionMs;
+      std::string posStr = swui::formatDuration(shownPosMs);
+      std::string durStr = swui::formatDuration(now.durationMs);
+      if (posStr.empty()) posStr = "0:00";
+      if (durStr.empty()) durStr = "0:00";
+      std::string combined = posStr + " / " + durStr;
+      if (timeLabel->getFullText() != combined) {
+        timeLabel->setText(combined);
+      }
+    } else if (timeLabel->getFullText() != "0:00 / 0:00") {
+      timeLabel->setText("0:00 / 0:00");
+    }
+  }
 
   nvgSave(vg);
-  // Sombra suave flotante
-  NVGpaint shadow = nvgBoxGradient(vg, x, y + 3.0f, width, height, r, 14.0f,
-                                   nvgRGBA(0, 0, 0, 130), nvgRGBA(0, 0, 0, 0));
+  // Barra inferior unificada estilo Aeri: fondo obsidiana y barra de progreso en el borde superior
   nvgBeginPath(vg);
-  nvgRect(vg, x - 12.0f, y - 8.0f, width + 24.0f, height + 24.0f);
-  nvgRoundedRect(vg, x, y, width, height, r);
-  nvgPathWinding(vg, NVG_HOLE);
-  nvgFillPaint(vg, shadow);
+  nvgRect(vg, x, y, width, height);
+  nvgFillColor(vg, nvgRGBA(10, 10, 14, 248));
   nvgFill(vg);
 
-  // Fondo obsidiana translúcido + borde cristalino 1px
+  const float barH = isScrubbing ? 4.5f : 2.5f;
   nvgBeginPath(vg);
-  nvgRoundedRect(vg, x, y, width, height, r);
-  nvgFillColor(vg, nvgRGBA(18, 19, 27, 240));
+  nvgRect(vg, x, y, width, barH);
+  nvgFillColor(vg, isScrubbing ? nvgRGBA(255, 255, 255, 55) : nvgRGBA(255, 255, 255, 22));
   nvgFill(vg);
 
-  nvgStrokeWidth(vg, 1.0f);
-  nvgStrokeColor(vg, nvgRGBA(255, 255, 255, 24));
-  nvgStroke(vg);
-
-  // Barra de progreso en vivo en el borde inferior
-  const auto now = switube::YtEngine::getInstance().getNowPlaying();
   if (!now.id.empty() && now.durationMs > 0) {
-    float progress = std::clamp(
-        static_cast<float>(now.positionMs) / static_cast<float>(now.durationMs),
-        0.0f, 1.0f);
-    float barPad = 14.0f;
-    float barW = std::max(0.0f, width - barPad * 2.0f);
-    float barY = y + height - 3.5f;
-
-    nvgBeginPath(vg);
-    nvgRoundedRect(vg, x + barPad, barY, barW, 2.5f, 1.25f);
-    nvgFillColor(vg, nvgRGBA(255, 255, 255, 22));
-    nvgFill(vg);
-
-    if (progress > 0.005f) {
+    float progress = isScrubbing
+        ? scrubRatio
+        : std::clamp(static_cast<float>(now.positionMs) / static_cast<float>(now.durationMs),
+                     0.0f, 1.0f);
+    if (progress > 0.002f) {
       nvgBeginPath(vg);
-      nvgRoundedRect(vg, x + barPad, barY, barW * progress, 2.5f, 1.25f);
-      nvgFillColor(vg, swui::accent());
+      nvgRect(vg, x, y, width * progress, barH);
+      nvgFillColor(vg, isScrubbing ? swui::accent() : swui::textPrimary());
+      nvgFill(vg);
+    }
+    if (isScrubbing) {
+      float thumbX = std::clamp(x + width * progress, x + 7.0f, x + width - 7.0f);
+      nvgBeginPath(vg);
+      nvgCircle(vg, thumbX, y + barH * 0.5f, 7.0f);
+      nvgFillColor(vg, nvgRGB(255, 255, 255));
       nvgFill(vg);
     }
   }
@@ -199,32 +418,68 @@ void MiniPlayer::refresh() {
   const auto snapshot = engine.getNowPlaying();
   auto playState = engine.getState();
 
+  bool hintsChanged = false;
+  if (shuffleIcon) {
+    bool isShuf = engine.isShuffle();
+    shuffleIcon->setActive(isShuf);
+    std::string sh = isShuf ? switube::tr("action.shuffle_off") : switube::tr("action.shuffle");
+    if (shuffleBtn && sh != lastShuffleHint) {
+      lastShuffleHint = sh;
+      shuffleBtn->updateActionHint(brls::BUTTON_A, sh);
+      if (shuffleBtn->isFocused()) hintsChanged = true;
+    }
+  }
+  if (repeatIcon) {
+    std::string rh = switube::tr("action.repeat");
+    switch (engine.getRepeatMode()) {
+      case switube::YtRepeatMode::One:
+        repeatIcon->setMode(swui::RepeatMode::One);
+        rh = switube::tr("action.repeat_one");
+        break;
+      case switube::YtRepeatMode::All:
+        repeatIcon->setMode(swui::RepeatMode::All);
+        rh = switube::tr("action.repeat_all");
+        break;
+      default:
+        repeatIcon->setMode(swui::RepeatMode::Off);
+        rh = switube::tr("action.repeat_off");
+        break;
+    }
+    if (repeatBtn && rh != lastRepeatHint) {
+      lastRepeatHint = rh;
+      repeatBtn->updateActionHint(brls::BUTTON_A, rh);
+      if (repeatBtn->isFocused()) hintsChanged = true;
+    }
+  }
+  if (playPauseIcon) {
+    bool playing = (playState == switube::PlaybackState::Playing);
+    playPauseIcon->setPlaying(playing);
+    std::string ph = playing ? switube::tr("action.pause") : switube::tr("action.play_short");
+    if (playBtn && ph != lastPlayHint) {
+      lastPlayHint = ph;
+      playBtn->updateActionHint(brls::BUTTON_A, ph);
+      if (playBtn->isFocused()) hintsChanged = true;
+    }
+  }
+  if (hintsChanged) {
+    brls::Application::getGlobalHintsUpdateEvent()->fire();
+  }
+
   if (!snapshot.id.empty()) {
     title->setText(snapshot.title);
     std::string detail = snapshot.artist;
-    if (!snapshot.album.empty()) detail += "  |  " + snapshot.album;
+    if (!snapshot.album.empty()) detail += " • " + snapshot.album;
     subtitle->setText(detail);
-
-    if (playPauseIcon) {
-      playPauseIcon->setPlaying(playState == switube::PlaybackState::Playing);
-    }
-    if (playState == switube::PlaybackState::Loading) {
-      state->setText(switube::tr("state.loading"));
-      
-    } else if (playState == switube::PlaybackState::Playing) {
-      state->setText(switube::tr("state.playing"));
-      
-    } else if (playState == switube::PlaybackState::Paused) {
-      state->setText(switube::tr("state.paused"));
-      
-    } else {
-      state->setText(switube::tr("state.stopped"));
-      
-    }
 
     if (!snapshot.imageUrl.empty() && snapshot.imageUrl != loadedArtworkUrl) {
       loadedArtworkUrl = snapshot.imageUrl;
       swui::loadRemoteImage(artwork, snapshot.imageUrl, 240);
+    }
+
+    if (favBtn && favBtnLabel) {
+      favBtn->setVisibility(brls::Visibility::VISIBLE);
+      favBtnLabel->setText(snapshot.isFavorite ? "♥" : "♡");
+      favBtnLabel->setTextColor(snapshot.isFavorite ? swui::accent() : swui::textSecondary());
     }
 
     if (downloadBtn && downloadBadge) {
@@ -241,14 +496,16 @@ void MiniPlayer::refresh() {
         downloadBadge->setState(swui::DownloadVisualState::NotDownloaded);
       }
 
-      std::string hint = downloaded ? "Eliminar descarga" : (downloading ? "Descargando..." : "Descargar");
+      std::string hint = downloaded ? switube::tr("action.delete_download")
+                                    : (downloading ? switube::tr("action.downloading")
+                                                   : switube::tr("action.download"));
       downloadBtn->updateActionHint(brls::BUTTON_A, hint);
     }
   } else {
+    if (favBtn) favBtn->setVisibility(brls::Visibility::GONE);
     if (downloadBtn) downloadBtn->setVisibility(brls::Visibility::GONE);
     title->setText("Switube");
     subtitle->setText(switube::tr("mini_player.default_subtitle"));
-    state->setText(switube::tr("state.ready"));
-    
+    if (timeLabel) timeLabel->setText("0:00 / 0:00");
   }
 }

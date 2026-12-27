@@ -715,8 +715,18 @@ bool extractDirectAudioStream(const std::string& resp,
   try {
     auto j = json::parse(resp);
     if (!j.contains("streamingData")) {
-      std::string status = j.value("playabilityStatus", json::object()).value("status", "UNKNOWN");
-      std::string reason = j.value("playabilityStatus", json::object()).value("reason", "");
+      const auto ps = j.value("playabilityStatus", json::object());
+      std::string status = ps.value("status", "UNKNOWN");
+      std::string reason = ps.value("reason", "");
+      if (reason.empty() && ps.contains("errorScreen") &&
+          ps["errorScreen"].contains("playerErrorMessageRenderer")) {
+        const auto& err = ps["errorScreen"]["playerErrorMessageRenderer"];
+        if (err.contains("reason")) reason = extractTextNode(err["reason"]);
+        if (err.contains("subreason")) {
+          std::string sub = extractTextNode(err["subreason"]);
+          if (!sub.empty()) reason += (reason.empty() ? "" : " | ") + sub;
+        }
+      }
       nxlog::pushf("resolveAudioStream: no streamingData (status: %s, reason: %s)",
                    status.c_str(), reason.c_str());
       return false;

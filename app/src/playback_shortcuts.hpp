@@ -6,26 +6,27 @@
 #include <borealis.hpp>
 
 #include "yt_engine.hpp"
+#include "i18n.hpp"
 
 // Atajos globales de control de reproducción con Joy-Con / Pro Controller
 template <typename Host>
 void registerPlaybackShortcuts(Host* host) {
   host->registerAction(
-      "Play / pause", brls::BUTTON_Y,
+      switube::tr("action.play_pause"), brls::BUTTON_Y,
       [](brls::View*) {
         switube::YtEngine::getInstance().playPause();
         return true;
       },
       true);
   host->registerAction(
-      "Previous", brls::BUTTON_LB,
+      switube::tr("action.previous"), brls::BUTTON_LB,
       [](brls::View*) {
         switube::YtEngine::getInstance().previous();
         return true;
       },
       true);
   host->registerAction(
-      "Next", brls::BUTTON_RB,
+      switube::tr("action.next"), brls::BUTTON_RB,
       [](brls::View*) {
         switube::YtEngine::getInstance().next();
         return true;

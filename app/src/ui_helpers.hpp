@@ -25,6 +25,8 @@ std::string formatDuration(uint32_t milliseconds);
 std::string upgradeThumbnailUrl(const std::string& rawUrl, int targetSize = 544);
 void loadRemoteImage(brls::Image* image, const std::string& url,
                      int preferredSize = 0);
+void loadAmbientBlurTexture(const std::string& url, int preferredSize,
+                            std::function<void(int blurTexture)> callback);
 void shutdownRemoteImages();
 
 brls::Label* makeLabel(const std::string& text, float size, NVGcolor color,
@@ -48,6 +50,8 @@ class FilterChip : public brls::Box {
   void setSelected(bool selected);
   bool isSelected() const { return selected; }
   void setText(const std::string& text);
+  void draw(NVGcontext* vg, float x, float y, float width, float height,
+            brls::Style style, brls::FrameContext* ctx) override;
 
  private:
   void applyStyle(bool focused);
@@ -89,12 +93,14 @@ class PlayPauseIcon : public brls::View {
   PlayPauseIcon(float size = 24.0f);
   void setPlaying(bool playing);
   bool getPlaying() const { return isPlaying; }
+  void setInverted(bool inverted) { isInverted = inverted; }
   void draw(NVGcontext* vg, float x, float y, float width, float height,
             brls::Style style, brls::FrameContext* ctx) override;
 
  private:
   float iconSize = 24.0f;
   bool isPlaying = false;
+  bool isInverted = false;
 };
 
 class PrevTrackIcon : public brls::View {

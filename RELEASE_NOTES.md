@@ -1,3 +1,37 @@
+# 🚀 Switube v0.2.4 — Rediseño Estilo Aeri / ytm-rs, Barra Inferior Unificada con Scrubber Táctil, Fondo Difuminado Real y Nuevo Sidebar
+
+Esta actualización **v0.2.4** renueva por completo la experiencia visual y de navegación de **Switube**, adoptando un diseño limpio y minimalista inspirado en **Aeri / ytm-rs**: elimina controles duplicados unificando el reproductor en el `MiniPlayer`, añade **scrubber táctil** (toque y arrastre), **fondo ambiental difuminado real** en *En reproducción*, **tipografía `Inter`**, nuevo **sidebar con iconos vectoriales y logo `Switube`**, navegación fluida con **Joy-Con** y contraste pulido tanto en modo mando como táctil.
+
+---
+
+## ✨ Novedades de la Versión 0.2.4
+
+### 🎨 Rediseño Estilo Aeri / ytm-rs (`Switube.nro`)
+- **Tipografía `Inter` y tokens oscuros:** Incorporada `Inter-Regular/Medium/SemiBold.ttf` en `romfs:/fonts/` y paleta unificada (`#0C0A0E` pizarra profunda, carmesí `#FF3048` y pills blancos con texto oscuro).
+- **Nuevo Sidebar con logo `Switube` e iconos vectoriales:** Logo circular rojo `#FF0033` estilo YouTube Music + iconos vectoriales para *Inicio*, *Buscar*, *Biblioteca*, *Descargas*, *En reproducción* y **⚙ Ajustes** fijado en la parte inferior con separador sutil y **sin scroll extra**.
+- **Borde de foco refinado (`2px`):** Reducido `brls/highlight/stroke_width` de `5.0f` a `2.0f` con sombra suave en toda la aplicación.
+- **Carátulas cuadradas limpias (`FILL`):** Eliminado el override de `ImageScalingType::FIT` en `loadRemoteImage()` para recortar portadas sin estiramiento vertical.
+
+### 🎛️ Barra Inferior Unificada (`MiniPlayer`) + Scrubber Táctil
+- **Un solo lugar para todos los controles (sin duplicación):**
+  - **Izquierda:** Carátula `52×52`, título/artista, **♡ Me gusta** y **Descarga** en círculos translúcidos `36×36`.
+  - **Centro:** `Aleatorio` (`22×22`), `Anterior`, botón circular blanco `Play/Pausa`, `Siguiente` y `Repetir` (`22×22`).
+  - **Derecha:** Tiempo `pos / dur` en vivo y botón **Pantalla apagada / AOD** (ícono de luna).
+- **Scrubber táctil en el borde superior:** Toque directo y arrastre horizontal (`PanGestureRecognizer`) en una zona táctil de `28px`, con barra ampliada en carmesí (`4.5px`), thumb circular blanco y vista previa en vivo del tiempo.
+- **Hints dinámicos del botón `A`:** Muestra la acción exacta en el pie de Borealis (`Aleatorio`, `Anterior`, `Play` / `Pausa`, `Siguiente`, `Repetir: No/Todas/Una`, `Apagar pantalla`).
+
+### 🌫️ Vista *En reproducción* Inmersiva y Fondo Difuminado Real
+- **Diseño minimalista estilo Aeri:** Carátula grande (`330×330`) con título/artista multilínea contenidos (`setClipsToBounds` + `setWidth(330)`) a la izquierda y **letras sincronizadas flotantes** automáticamente a la derecha.
+- **Blur ambiental real (`loadAmbientBlurTexture`):** Downsample de portada a `16×16` + 2 pasadas de blur gaussiano en CPU estirado por GPU con filtrado bilineal a 60 FPS (cero texto legible de la portada detrás de la letra).
+- **Modo AOD mejorado:** Botones `|<`, `Pausa`, `>|` reemplazados por los mismos iconos vectoriales circulares del `MiniPlayer` en tono gris tenue seguro para OLED.
+
+### 🎮 Navegación Joy-Con y Correcciones Visuales (Toque vs. Mando)
+- **Foco directo en `MiniPlayer`:** Al entrar a *En reproducción* con `DRIGHT`, el foco cae directo en **Play/Pausa** del `MiniPlayer`; al navegar por las letras, pulsar **`B`** regresa directo a los controles.
+- **Fix crítico en `FilterChip`, `makeActionButton` y `PlayPauseIcon`:** Comprobación de `brls::Application::getInputType() == brls::InputType::GAMEPAD` para evitar texto blanco sobre pill blanco en modo táctil y texto oscuro sobre highlight oscuro en modo mando.
+- **BitChord v1.11.1:** Mejorado el logging de `playabilityStatus` (`reason` y `subreason` de `playerErrorMessageRenderer`) en `yt_music_client.cpp`.
+
+---
+
 # 🚀 Switube v0.2.3 — Modo AOD y Ahorro de Pantalla, Radio Automática en Sencillos, Auto-Resync de Letras y Estabilidad al Cambiar de Juego
 
 Esta actualización **v0.2.3** incorpora un sistema completo de **Ahorro de Pantalla / Always-On Display (AOD)** con protección anti-quemado, reproducción continua estilo **Radio (`RDAMVM`)** al reproducir canciones individuales, **re-enganche automático de scroll en Letras** inspirado en BitChord, mejoras de resiliencia en streaming y una corrección crítica en el **Overlay + Sysmodule** al cambiar de juego en segundo plano.

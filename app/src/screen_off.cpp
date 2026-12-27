@@ -46,6 +46,97 @@ constexpr std::array<MacroSlot, 6> kMacroSlots = {{
 
 constexpr int64_t kMacroShiftIntervalSec = 40;
 
+class AodTransportIcon : public brls::View {
+ public:
+  enum class Kind { Prev, PlayPause, Next };
+
+  explicit AodTransportIcon(Kind kind, float size, NVGcolor color)
+      : kind_(kind), color_(color) {
+    setDimensions(size, size);
+    setFocusable(false);
+  }
+
+  void setPlaying(bool playing) { isPlaying_ = playing; }
+
+  void draw(NVGcontext* vg, float x, float y, float width, float height,
+            brls::Style, brls::FrameContext*) override {
+    const float cx = x + width * 0.5f;
+    const float cy = y + height * 0.5f;
+
+    nvgSave(vg);
+    nvgFillColor(vg, color_);
+
+    if (kind_ == Kind::PlayPause) {
+      if (isPlaying_) {
+        float bh = height * 0.62f;
+        float bw = height * 0.20f;
+        float gap = height * 0.18f;
+        nvgBeginPath(vg);
+        nvgRoundedRect(vg, cx - gap * 0.5f - bw, cy - bh * 0.5f, bw, bh, 2.0f);
+        nvgRoundedRect(vg, cx + gap * 0.5f, cy - bh * 0.5f, bw, bh, 2.0f);
+        nvgFill(vg);
+      } else {
+        float r = height * 0.36f;
+        float nudgeX = r * 0.16f;
+        nvgBeginPath(vg);
+        nvgMoveTo(vg, cx - r * 0.70f + nudgeX, cy - r);
+        nvgLineTo(vg, cx + r * 1.05f + nudgeX, cy);
+        nvgLineTo(vg, cx - r * 0.70f + nudgeX, cy + r);
+        nvgClosePath(vg);
+        nvgFill(vg);
+      }
+    } else if (kind_ == Kind::Prev) {
+      float r = height * 0.32f;
+      float barW = 3.0f;
+      float barH = r * 2.0f;
+      float gap = 3.0f;
+      nvgBeginPath(vg);
+      nvgRoundedRect(vg, cx - r * 0.85f - barW, cy - barH * 0.5f, barW, barH, 1.5f);
+      nvgMoveTo(vg, cx + r * 0.85f, cy - r);
+      nvgLineTo(vg, cx - r * 0.85f + gap, cy);
+      nvgLineTo(vg, cx + r * 0.85f, cy + r);
+      nvgClosePath(vg);
+      nvgFill(vg);
+    } else {
+      float r = height * 0.32f;
+      float barW = 3.0f;
+      float barH = r * 2.0f;
+      float gap = 3.0f;
+      nvgBeginPath(vg);
+      nvgMoveTo(vg, cx - r * 0.85f, cy - r);
+      nvgLineTo(vg, cx + r * 0.85f - gap, cy);
+      nvgLineTo(vg, cx - r * 0.85f, cy + r);
+      nvgClosePath(vg);
+      nvgRoundedRect(vg, cx + r * 0.85f, cy - barH * 0.5f, barW, barH, 1.5f);
+      nvgFill(vg);
+    }
+
+    nvgRestore(vg);
+  }
+
+ private:
+  Kind kind_;
+  NVGcolor color_;
+  bool isPlaying_ = false;
+};
+
+brls::Box* makeAodIconCircle(float diameter, NVGcolor bg, brls::View* icon,
+                             std::function<bool(brls::View*)> action) {
+  auto* btn = new brls::Box();
+  btn->setFocusable(true);
+  btn->setAxis(brls::Axis::ROW);
+  btn->setAlignItems(brls::AlignItems::CENTER);
+  btn->setJustifyContent(brls::JustifyContent::CENTER);
+  btn->setDimensions(diameter, diameter);
+  btn->setCornerRadius(diameter * 0.5f);
+  btn->setHighlightCornerRadius(diameter * 0.5f);
+  btn->setBackgroundColor(bg);
+  btn->addGestureRecognizer(new brls::TapGestureRecognizer(btn));
+  btn->addView(icon);
+  btn->registerClickAction(std::move(action));
+  return btn;
+}
+
 brls::Box* makeAodPill(const std::string& text,
                        std::function<bool(brls::View*)> action,
                        brls::Label** labelOut = nullptr) {
@@ -104,26 +195,35 @@ class AodRootBox : public brls::Box {
     controlsRow->setAlignItems(brls::AlignItems::CENTER);
     controlsRow->setMarginTop(16);
 
-    auto* prevBtn = makeAodPill("|<", [this](brls::View*) {
+    auto* prevIcon = new AodTransportIcon(
+        AodTransportIcon::Kind::Prev, 20.0f, nvgRGB(150, 155, 166));
+    auto* prevBtn = makeAodIconCircle(42.0f, nvgRGB(20, 20, 25), prevIcon,
+                                      [this](brls::View*) {
       noteAodInteraction();
       YtEngine::getInstance().previous();
       return true;
     });
     prevBtn->setMarginRight(10);
 
-    playBtn_ = makeAodPill("Pausa", [this](brls::View*) {
+    playBtnIcon_ = new AodTransportIcon(
+        AodTransportIcon::Kind::PlayPause, 22.0f, nvgRGB(14, 14, 18));
+    playBtn_ = makeAodIconCircle(46.0f, nvgRGB(150, 155, 166), playBtnIcon_,
+                                 [this](brls::View*) {
       noteAodInteraction();
       YtEngine::getInstance().playPause();
       return true;
-    }, &playBtnLabel_);
+    });
     playBtn_->setMarginRight(10);
 
-    auto* nextBtn = makeAodPill(">|", [this](brls::View*) {
+    auto* nextIcon = new AodTransportIcon(
+        AodTransportIcon::Kind::Next, 20.0f, nvgRGB(150, 155, 166));
+    auto* nextBtn = makeAodIconCircle(42.0f, nvgRGB(20, 20, 25), nextIcon,
+                                      [this](brls::View*) {
       noteAodInteraction();
       YtEngine::getInstance().next();
       return true;
     });
-    nextBtn->setMarginRight(10);
+    nextBtn->setMarginRight(12);
 
     unlockBtn_ = makeAodPill(tr("aod.unlock"), [this](brls::View*) {
       closeSelf();
@@ -143,19 +243,19 @@ class AodRootBox : public brls::Box {
     addView(aodCard_);
 
     // Controles físicos funcionales tanto en AOD como con la retroiluminación apagada
-    registerAction("Play / Pausa", brls::BUTTON_Y, [this](brls::View*) {
+    registerAction(tr("action.play_pause"), brls::BUTTON_Y, [this](brls::View*) {
       if (!isPanelBlackedOut()) noteAodInteraction();
       YtEngine::getInstance().playPause();
       return true;
     }, true);
 
-    registerAction("Anterior", brls::BUTTON_LB, [this](brls::View*) {
+    registerAction(tr("action.previous"), brls::BUTTON_LB, [this](brls::View*) {
       if (!isPanelBlackedOut()) noteAodInteraction();
       YtEngine::getInstance().previous();
       return true;
     }, true);
 
-    registerAction("Siguiente", brls::BUTTON_RB, [this](brls::View*) {
+    registerAction(tr("action.next"), brls::BUTTON_RB, [this](brls::View*) {
       if (!isPanelBlackedOut()) noteAodInteraction();
       YtEngine::getInstance().next();
       return true;
@@ -260,7 +360,7 @@ class AodRootBox : public brls::Box {
       std::string durStr = swui::formatDuration(np.durationMs);
       if (posStr.empty()) posStr = "0:00";
       if (durStr.empty()) durStr = "0:00";
-      const char* stateStr = (eng.getState() == PlaybackState::Playing) ? "REPRODUCIENDO" : "PAUSA";
+      std::string stateStr = (eng.getState() == PlaybackState::Playing) ? tr("state.playing") : tr("state.paused");
       std::string combined = posStr + " / " + durStr + "   |   " + stateStr;
       if (timeLabel_ && timeLabel_->getFullText() != combined) {
         timeLabel_->setText(combined);
@@ -332,13 +432,8 @@ class AodRootBox : public brls::Box {
     if (artistLabel_) {
       artistLabel_->setText(np.artist.empty() ? tr("now_playing.artist_fallback") : np.artist);
     }
-    if (playBtnLabel_) {
-      bool isSpanish = (I18n::getInstance().getLanguage() == Language::Spanish);
-      if (eng.getState() == PlaybackState::Playing) {
-        playBtnLabel_->setText(isSpanish ? "Pausa" : "Pause");
-      } else {
-        playBtnLabel_->setText("Play");
-      }
+    if (playBtnIcon_) {
+      playBtnIcon_->setPlaying(eng.getState() == PlaybackState::Playing);
     }
   }
 
@@ -362,7 +457,7 @@ class AodRootBox : public brls::Box {
   brls::Label* artistLabel_ = nullptr;
   brls::Label* timeLabel_ = nullptr;
   brls::Box* playBtn_ = nullptr;
-  brls::Label* playBtnLabel_ = nullptr;
+  AodTransportIcon* playBtnIcon_ = nullptr;
   brls::Box* unlockBtn_ = nullptr;
 };
 

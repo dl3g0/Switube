@@ -10,7 +10,6 @@
 
         <brls:TabFrame
             id="tabFrame"
-            title="Switube"
             icon="@res/icon/icon.jpg"
             grow="1.0">
 

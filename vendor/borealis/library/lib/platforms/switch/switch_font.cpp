@@ -40,15 +40,18 @@ void SwitchFontLoader::loadFonts()
     if (!haveStd)
         Logger::error("switch: could not load Standard shared font: {:#x}", rc);
 
-    // Make the app's bundled Space Grotesk the PRIMARY font.
+    // Make the app's bundled Inter (matching ytm-rs) the PRIMARY font, falling back to Space Grotesk.
     // getDefaultFont() is FONT_CHINESE_SIMPLIFIED on Switch, so it is loaded into THAT slot
     // and the system fonts (Standard here, then ext/traditional/Korean/symbols below) are added
     // as fallbacks for the glyphs it lacks.
     bool sg = Application::loadFontFromFile(FONT_CHINESE_SIMPLIFIED,
-                                            "romfs:/SpaceGrotesk-Medium.ttf");
+                                            "romfs:/fonts/Inter-Medium.ttf");
+    if (!sg)
+        sg = Application::loadFontFromFile(FONT_CHINESE_SIMPLIFIED,
+                                           "romfs:/SpaceGrotesk-Medium.ttf");
     if (sg)
     {
-        brls::Logger::info("switch: loaded Space Grotesk as the primary font");
+        brls::Logger::info("switch: loaded Inter/Space Grotesk as the primary font");
         if (haveStd)
             nvgAddFallbackFontId(vg, Application::getFont(FONT_CHINESE_SIMPLIFIED),
                                  Application::getFont(FONT_REGULAR));
