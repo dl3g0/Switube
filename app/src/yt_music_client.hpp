@@ -55,6 +55,8 @@ struct AudioStreamUrl {
   uint64_t contentLength = 0;
   std::string userAgent;
   std::string origin;
+  std::string hlsManifestUrl;
+  std::string audioTrackId;
   bool isDirect = true;
 };
 
@@ -67,6 +69,8 @@ struct YtLyricLine {
 void resolveStreamHeadersForUrl(const std::string& url,
                                 std::string& outUserAgent,
                                 std::string& outOrigin);
+std::string appendRangeQueryParam(const std::string& url, uint64_t startByte, uint64_t endByte);
+size_t stripId3v2Header(const uint8_t* data, size_t len);
 
 struct YtDeviceCode {
   std::string deviceCode;
@@ -93,8 +97,15 @@ class YtMusicClient {
 
   bool init();
 
-  // 1. Resuelve la URL directa de audio Opus/AAC
-  bool resolveAudioStream(const std::string& videoId, AudioStreamUrl& outStream);
+  // 1. Resuelve la URL directa de audio Opus/AAC (startClientIndex: 0=VISIONOS, 1=IOS, 2=ANDROID_VR)
+  bool resolveAudioStream(const std::string& videoId, AudioStreamUrl& outStream, int startClientIndex = 0);
+
+  // Resuelve segmentos HLS VOD (itag 234 AAC-LC, fallback 233) como respaldo ante cortes HTTP 403 en 1 MiB
+  static bool resolveHlsAudioSegments(const std::string& hlsManifestUrl,
+                                      const std::string& userAgent,
+                                      std::vector<std::string>& outSegments,
+                                      uint32_t& outDurationMs,
+                                      const std::string& preferredAudioTrackId = "");
 
   // 2. Búsqueda de pistas en YouTube Music con filtros y paginación
   bool searchTracks(const std::string& query,

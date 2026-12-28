@@ -477,8 +477,20 @@ void YtMusicClient::logout() {
   nxlog::push("YtMusicClient: signed out and cleared auth.json");
 }
 
+namespace {
+std::mutex gSharedVisitorMutex;
+std::string gSharedVisitorData;
+} // namespace
+
 void YtMusicClient::ensureVisitorData() {
   if (!visitorData_.empty()) return;
+  {
+    std::lock_guard<std::mutex> lock(gSharedVisitorMutex);
+    if (!gSharedVisitorData.empty()) {
+      visitorData_ = gSharedVisitorData;
+      return;
+    }
+  }
 
   CURL* curl = curl_easy_init();
   if (!curl) return;
@@ -520,6 +532,10 @@ void YtMusicClient::ensureVisitorData() {
       }
       if (end - pos >= 40) {
         visitorData_ = responseStr.substr(pos, end - pos);
+        {
+          std::lock_guard<std::mutex> lock(gSharedVisitorMutex);
+          gSharedVisitorData = visitorData_;
+        }
         nxlog::pushf("ensureVisitorData: acquired visitorData (%zu chars)", visitorData_.size());
         return;
       }
@@ -733,12 +749,23 @@ bool extractDirectAudioStream(const std::string& resp,
     }
 
     const auto& streamingData = j["streamingData"];
+    const std::string hlsUrl = streamingData.value("hlsManifestUrl", "");
     if (!streamingData.contains("adaptiveFormats") || !streamingData["adaptiveFormats"].is_array()) {
+      if (!hlsUrl.empty()) {
+        outStream.hlsManifestUrl = hlsUrl;
+      }
       nxlog::push("resolveAudioStream: streamingData does not contain adaptiveFormats");
       return false;
     }
 
     const auto& formats = streamingData["adaptiveFormats"];
+    std::string aacTrackId;
+    for (const auto& fmt : formats) {
+      if (fmt.value("itag", 0) == 140 && fmt.contains("audioTrack") && fmt["audioTrack"].is_object()) {
+        aacTrackId = fmt["audioTrack"].value("id", "");
+        if (fmt["audioTrack"].value("audioIsDefault", false)) break;
+      }
+    }
     const char* prefixes[] = {
         "audio/webm; codecs=\"opus\"",
         "audio/mp4; codecs=\"mp4a"
@@ -786,13 +813,16 @@ bool extractDirectAudioStream(const std::string& resp,
           } catch (...) {}
         }
         outStream.isDirect = true;
+        outStream.hlsManifestUrl = hlsUrl;
+        outStream.audioTrackId = aacTrackId;
         outStream.userAgent = fallbackUa;
         outStream.origin = fallbackOrigin;
         resolveStreamHeadersForUrl(outStream.url, outStream.userAgent, outStream.origin);
-        nxlog::pushf("resolveAudioStream SUCCESS (%s): bitrate=%d, bytes=%llu, client=%s",
+        nxlog::pushf("resolveAudioStream SUCCESS (%s): bitrate=%d, bytes=%llu, client=%s, hls=%s",
                      outStream.codec.c_str(), outStream.bitrate,
                      static_cast<unsigned long long>(outStream.contentLength),
-                     extractUrlQueryParam(outStream.url, "c").c_str());
+                     extractUrlQueryParam(outStream.url, "c").c_str(),
+                     outStream.hlsManifestUrl.empty() ? "NO" : "YES");
         return true;
       }
     }
@@ -821,7 +851,202 @@ void resolveStreamHeadersForUrl(const std::string& url,
   }
 }
 
-bool YtMusicClient::resolveAudioStream(const std::string& videoId, AudioStreamUrl& outStream) {
+std::string appendRangeQueryParam(const std::string& url, uint64_t startByte, uint64_t endByte) {
+  const char sep = (url.find('?') == std::string::npos) ? '?' : '&';
+  return url + sep + "range=" + std::to_string(startByte) + "-" + std::to_string(endByte);
+}
+
+size_t stripId3v2Header(const uint8_t* data, size_t len) {
+  if (!data) return 0;
+  size_t off = 0;
+  while (off + 10 <= len &&
+         data[off] == 'I' && data[off + 1] == 'D' && data[off + 2] == '3') {
+    const uint32_t sz = (static_cast<uint32_t>(data[off + 6] & 0x7F) << 21) |
+                        (static_cast<uint32_t>(data[off + 7] & 0x7F) << 14) |
+                        (static_cast<uint32_t>(data[off + 8] & 0x7F) << 7) |
+                        static_cast<uint32_t>(data[off + 9] & 0x7F);
+    const size_t step = 10 + static_cast<size_t>(sz);
+    if (off + step > len) break;
+    off += step;
+  }
+  return off;
+}
+
+namespace {
+
+bool fetchPlaylistText(const std::string& url, const std::string& userAgent, std::string& outBody) {
+  outBody.clear();
+  if (url.empty()) return false;
+  CURL* curl = curl_easy_init();
+  if (!curl) return false;
+
+  struct curl_slist* headers = nullptr;
+  const std::string ua = userAgent.empty() ? std::string(kClientProfiles[7].userAgent) : userAgent;
+  const std::string uaHdr = "User-Agent: " + ua;
+  headers = curl_slist_append(headers, uaHdr.c_str());
+
+  curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+  curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+  curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
+  curl_easy_setopt(curl, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
+  curl_easy_setopt(curl, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2);
+  curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 10000L);
+  curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 12000L);
+  curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+  curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+  curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, CurlWriteCallback);
+  curl_easy_setopt(curl, CURLOPT_WRITEDATA, &outBody);
+  curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
+  curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+  attachShutdownAbort(curl);
+
+  CURLcode res = curl_easy_perform(curl);
+  long httpCode = 0;
+  curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpCode);
+  curl_slist_free_all(headers);
+  curl_easy_cleanup(curl);
+
+  if (res != CURLE_OK || httpCode != 200 || outBody.empty()) {
+    nxlog::pushf("fetchPlaylistText failed (curl=%d, HTTP=%ld, bytes=%zu)",
+                 static_cast<int>(res), httpCode, outBody.size());
+    outBody.clear();
+    return false;
+  }
+  return true;
+}
+
+std::string pickHlsAudioPlaylistUrl(const std::string& master,
+                                    const char* groupId,
+                                    const std::string& preferredTrackId) {
+  const std::string groupNeedle = std::string("GROUP-ID=\"") + groupId + "\"";
+  const std::string trackNeedle = preferredTrackId.empty()
+                                      ? ""
+                                      : (std::string("YT-EXT-AUDIO-CONTENT-ID=\"") + preferredTrackId + "\"");
+  std::string firstUri;
+  std::string defaultUri;
+
+  size_t pos = 0;
+  while (pos < master.size()) {
+    size_t nl = master.find('\n', pos);
+    std::string line = (nl == std::string::npos) ? master.substr(pos) : master.substr(pos, nl - pos);
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    pos = (nl == std::string::npos) ? master.size() : (nl + 1);
+
+    if (line.rfind("#EXT-X-MEDIA:", 0) != 0) continue;
+    if (line.find("TYPE=AUDIO") == std::string::npos) continue;
+    if (line.find(groupNeedle) == std::string::npos) continue;
+
+    size_t uPos = line.find("URI=\"");
+    if (uPos == std::string::npos) continue;
+    uPos += 5;
+    size_t uEnd = line.find('"', uPos);
+    if (uEnd == std::string::npos || uEnd <= uPos) continue;
+    std::string uri = line.substr(uPos, uEnd - uPos);
+
+    if (!trackNeedle.empty() && line.find(trackNeedle) != std::string::npos) {
+      return uri;
+    }
+    if (defaultUri.empty() && line.find("DEFAULT=YES") != std::string::npos) {
+      defaultUri = uri;
+    }
+    if (firstUri.empty()) {
+      firstUri = uri;
+    }
+  }
+  return !defaultUri.empty() ? defaultUri : firstUri;
+}
+
+std::string resolveRelativeUrl(const std::string& baseUrl, const std::string& ref) {
+  if (ref.rfind("http://", 0) == 0 || ref.rfind("https://", 0) == 0) return ref;
+  size_t scheme = baseUrl.find("://");
+  if (scheme == std::string::npos) return ref;
+  if (!ref.empty() && ref[0] == '/') {
+    size_t slash = baseUrl.find('/', scheme + 3);
+    std::string origin = (slash == std::string::npos) ? baseUrl : baseUrl.substr(0, slash);
+    return origin + ref;
+  }
+  size_t q = baseUrl.find('?');
+  std::string noQuery = (q == std::string::npos) ? baseUrl : baseUrl.substr(0, q);
+  size_t lastSlash = noQuery.rfind('/');
+  if (lastSlash == std::string::npos || lastSlash < scheme + 3) return ref;
+  return noQuery.substr(0, lastSlash + 1) + ref;
+}
+
+} // namespace
+
+bool YtMusicClient::resolveHlsAudioSegments(const std::string& hlsManifestUrl,
+                                            const std::string& userAgent,
+                                            std::vector<std::string>& outSegments,
+                                            uint32_t& outDurationMs,
+                                            const std::string& preferredAudioTrackId) {
+  outSegments.clear();
+  outDurationMs = 0;
+  if (hlsManifestUrl.empty()) return false;
+
+  std::string master;
+  if (!fetchPlaylistText(hlsManifestUrl, userAgent, master)) {
+    return false;
+  }
+
+  std::string mediaUrl = pickHlsAudioPlaylistUrl(master, "234", preferredAudioTrackId);
+  const char* pickedGroup = "234";
+  if (mediaUrl.empty()) {
+    mediaUrl = pickHlsAudioPlaylistUrl(master, "233", preferredAudioTrackId);
+    pickedGroup = "233";
+  }
+  if (mediaUrl.empty()) {
+    nxlog::push("resolveHlsAudioSegments: no audio rendition (234/233) in HLS master playlist");
+    return false;
+  }
+  mediaUrl = resolveRelativeUrl(hlsManifestUrl, mediaUrl);
+
+  std::string playlist;
+  if (!fetchPlaylistText(mediaUrl, userAgent, playlist)) {
+    return false;
+  }
+
+  bool ended = false;
+  double totalSec = 0.0;
+  double pendingDur = 0.0;
+  size_t pos = 0;
+  while (pos < playlist.size()) {
+    size_t nl = playlist.find('\n', pos);
+    std::string line = (nl == std::string::npos) ? playlist.substr(pos) : playlist.substr(pos, nl - pos);
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.pop_back();
+    size_t start = 0;
+    while (start < line.size() && (line[start] == ' ' || line[start] == '\t')) start++;
+    if (start > 0) line = line.substr(start);
+    pos = (nl == std::string::npos) ? playlist.size() : (nl + 1);
+
+    if (line.empty()) continue;
+    if (line == "#EXT-X-ENDLIST") {
+      ended = true;
+    } else if (line.rfind("#EXTINF:", 0) == 0) {
+      pendingDur = std::strtod(line.c_str() + 8, nullptr);
+      if (!(pendingDur > 0.0)) pendingDur = 0.0;
+    } else if (line[0] != '#') {
+      outSegments.push_back(resolveRelativeUrl(mediaUrl, line));
+      totalSec += pendingDur;
+      pendingDur = 0.0;
+    }
+  }
+
+  if (!ended || outSegments.empty()) {
+    nxlog::pushf("resolveHlsAudioSegments: unusable HLS playlist (ended=%d, segs=%zu)",
+                 ended ? 1 : 0, outSegments.size());
+    outSegments.clear();
+    return false;
+  }
+
+  if (totalSec > 0.0) {
+    outDurationMs = static_cast<uint32_t>(totalSec * 1000.0);
+  }
+  nxlog::pushf("resolveHlsAudioSegments SUCCESS: group=%s, segments=%zu, duration=%u ms",
+               pickedGroup, outSegments.size(), outDurationMs);
+  return true;
+}
+
+bool YtMusicClient::resolveAudioStream(const std::string& videoId, AudioStreamUrl& outStream, int startClientIndex) {
   if (videoId.empty() || videoId.size() != 11) {
     nxlog::pushf("resolveAudioStream rejected: '%s' is not an 11-char videoId", videoId.c_str());
     return false;
@@ -881,19 +1106,37 @@ bool YtMusicClient::resolveAudioStream(const std::string& videoId, AudioStreamUr
   };
 
   ensureVisitorData();
-  nxlog::pushf("resolveAudioStream: requesting stream for videoId '%s' (VisionOS)...", videoId.c_str());
-  if (tryVisionOs()) return true;
+  if (startClientIndex <= 0) {
+    nxlog::pushf("resolveAudioStream: requesting stream for videoId '%s' (VisionOS)...", videoId.c_str());
+    if (tryVisionOs()) return true;
+  }
 
-  nxlog::push("resolveAudioStream: trying IOS (21.29.1) fallback...");
-  if (tryIos()) return true;
+  if (startClientIndex <= 1) {
+    nxlog::pushf("resolveAudioStream: trying IOS (21.29.1) for '%s'...", videoId.c_str());
+    if (tryIos()) return true;
+  }
 
-  nxlog::push("resolveAudioStream: trying ANDROID_VR (1.65.10) fallback...");
+  nxlog::pushf("resolveAudioStream: trying ANDROID_VR (1.65.10) for '%s'...", videoId.c_str());
   if (tryAndroidVr()) return true;
 
-  // Intento de recuperación final: renovar visitorData y reintentar VisionOS / IOS
+  // Intento de recuperación final: renovar visitorData y reintentar clientes
   nxlog::push("resolveAudioStream: initial attempts failed, refreshing visitorData and retrying...");
   visitorData_.clear();
+  {
+    std::lock_guard<std::mutex> lock(gSharedVisitorMutex);
+    gSharedVisitorData.clear();
+  }
   ensureVisitorData();
+  if (startClientIndex == 1) {
+    if (tryIos()) return true;
+    if (tryAndroidVr()) return true;
+    return tryVisionOs();
+  }
+  if (startClientIndex >= 2) {
+    if (tryAndroidVr()) return true;
+    if (tryIos()) return true;
+    return tryVisionOs();
+  }
   if (tryVisionOs()) return true;
   return tryIos();
 }

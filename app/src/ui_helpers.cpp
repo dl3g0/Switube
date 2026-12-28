@@ -1336,6 +1336,19 @@ void TrackRow::updateDownloadStatus() {
     }
   }
 
+  if (durationLabel) {
+    if (downloading) {
+      int pct = static_cast<int>(std::clamp(dm.getProgress(track_.id), 0.0f, 0.99f) * 100.0f);
+      std::string speedStr = switube::DownloadManager::formatSpeed(dm.getSpeedBytesPerSec(track_.id));
+      durationLabel->setText(std::to_string(pct) + "% • " + speedStr);
+      durationLabel->setTextColor(accent());
+    } else {
+      std::string dur = formatDuration(track_.durationMs);
+      durationLabel->setText(dur.empty() ? "" : dur);
+      durationLabel->setTextColor(textSecondary());
+    }
+  }
+
   // Actualiza el texto de accion en el menu inferior de Borealis dinamicamente
   std::string hint = downloaded ? switube::tr("action.delete_download")
                                 : (downloading ? switube::tr("action.downloading")

@@ -211,7 +211,12 @@ MiniPlayer::MiniPlayer()
   rightZone->setAxis(brls::Axis::ROW);
   rightZone->setAlignItems(brls::AlignItems::CENTER);
   rightZone->setJustifyContent(brls::JustifyContent::FLEX_END);
-  rightZone->setWidth(240);
+  rightZone->setWidth(365);
+
+  speedLabel = swui::makeLabel("", 12, swui::accent(), true);
+  speedLabel->setMarginRight(12);
+  speedLabel->setVisibility(brls::Visibility::GONE);
+  rightZone->addView(speedLabel);
 
   timeLabel = swui::makeLabel("0:00 / 0:00", 13, swui::textSecondary(), true);
   timeLabel->setMarginRight(14);
@@ -338,6 +343,26 @@ void MiniPlayer::draw(NVGcontext* vg, float x, float y, float width, float heigh
         playBtn && playBtn->isFocused() &&
         brls::Application::getInputType() == brls::InputType::GAMEPAD);
   }
+  if (speedLabel) {
+    float dlFrac = 0.0f;
+    double dlSpeed = 0.0;
+    size_t dlCount = 0;
+    if (switube::DownloadManager::getInstance().getActiveDownloadSummary(dlFrac, dlSpeed, dlCount)) {
+      int pct = static_cast<int>(std::clamp(dlFrac, 0.0f, 0.99f) * 100.0f);
+      std::string txt = "↓ " + switube::DownloadManager::formatSpeed(dlSpeed) +
+                        " • " + std::to_string(pct) + "%";
+      if (dlCount > 1) {
+        txt = "↓" + std::to_string(dlCount) + " " + switube::DownloadManager::formatSpeed(dlSpeed);
+      }
+      if (speedLabel->getFullText() != txt) speedLabel->setText(txt);
+      if (speedLabel->getVisibility() != brls::Visibility::VISIBLE) {
+        speedLabel->setVisibility(brls::Visibility::VISIBLE);
+      }
+    } else if (speedLabel->getVisibility() != brls::Visibility::GONE) {
+      speedLabel->setVisibility(brls::Visibility::GONE);
+    }
+  }
+
   if (timeLabel) {
     if (!now.id.empty() && now.durationMs > 0) {
       uint32_t shownPosMs = isScrubbing

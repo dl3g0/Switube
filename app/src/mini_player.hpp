@@ -35,6 +35,7 @@ class MiniPlayer : public brls::Box {
   brls::Image* artwork = nullptr;
   brls::Label* title = nullptr;
   brls::Label* subtitle = nullptr;
+  brls::Label* speedLabel = nullptr;
   brls::Label* timeLabel = nullptr;
 
   brls::Box* favBtn = nullptr;

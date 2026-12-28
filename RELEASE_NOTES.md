@@ -1,3 +1,28 @@
+# 🚀 Switube v0.2.5 — Descargas Rápidas con Velocidad en Vivo, Siguiente en Radio para Sencillos y Respaldo `&range=` / HLS
+
+Esta actualización **v0.2.5** acelera drásticamente las descargas offline (con indicador de velocidad y progreso en vivo), corrige el comportamiento de **Siguiente** al reproducir canciones individuales con radio automática, comparte la caché de `visitorData` entre módulos y añade respaldo automático **`&range=a-b`** y **HLS (`itag 234` AAC-LC)** inspirado en **Aeri** ante cortes `HTTP 403` en `1 MiB`.
+
+---
+
+## ✨ Novedades de la Versión 0.2.5
+
+### ⚡ Descargas Rápidas y Velocidad en Vivo (`DownloadManager` + `MiniPlayer` + `TrackRow`)
+- **Bloques acotados de `512 KiB` (`Range:`):** Restaura descargas en ráfaga con el mismo patrón que `YtAudioPlayer` (pasando de ~`51–55 KB/s` en `GET` sin acotar a **`292–791 KB/s`** medidos en Switch; p. ej. *Electro Disco Mashup* de `5.75 MB` en **`7.1 s`**).
+- **Indicador de velocidad y porcentaje en vivo:**
+  - En el **`MiniPlayer`** (`rightZone` ampliada a `365 px` para mantener `Play/Pausa` centrado): muestra `↓ XXX KB/s • XX%` (o `↓N XXX KB/s` con varias descargas activas) y se oculta al terminar.
+  - En cada fila (**`TrackRow`**): muestra `XX% • XXX KB/s` mientras descarga y restaura la duración al finalizar.
+- **Rotación de clientes y descarte de cuerpos de error:** `CurlHeaderDownload` descarta respuestas `HTTP >= 400` para no corromper el buffer y rota `VISIONOS` → `IOS` → `ANDROID_VR` ante `HTTP 403/404/410` (con `notifyObservers()` limitado a cada `350 ms`).
+
+### 📻 Fix de *Siguiente* en Sencillos con Radio Automática (`YtEngine`)
+- **Sin reiniciar la misma canción:** Cuando se pulsa **Siguiente** en una cola de 1 sola canción (`queue_.size() == 1`), Switube ahora queda en estado `Loading`, dispara o espera el sembrado de radio (`radioSeedInFlight_` / `pendingAdvanceAfterRadio_`) y salta directo a `queue_[1]` apenas cargan las pistas relacionadas (en lugar de reiniciar `queue_[0]`).
+
+### 🛡️ Respaldo `&range=a-b` + Fallback HLS VOD (`itag 234` AAC-LC) Estilo Aeri
+- **Caché global de `visitorData`:** `ensureVisitorData()` comparte `gSharedVisitorData` entre clientes con mutex para evitar peticiones redundantes.
+- **Respaldo `&range=a-b` en `HTTP 403`:** Tanto `YtAudioPlayer` como `DownloadManager` cambian automáticamente al parámetro de consulta `&range=inicio-fin` si el header HTTP `Range:` recibe `HTTP 403`.
+- **Fallback automático a HLS (`itag 234` / `233`):** `YtMusicClient::resolveHlsAudioSegments(...)` parsea el manifiesto VOD (`hlsManifestUrl`), limpia las cabeceras ID3v2 de cada segmento (`stripId3v2Header`) y entrega audio **ADTS AAC** puro tanto para streaming (`YtAudioPlayer` con cambio inmediato ante `403`) como para descargas offline (`.aac`, reconocido también por `findLocalAudioTrack` en la app y `phase2/sysmodule`).
+
+---
+
 # 🚀 Switube v0.2.4 — Rediseño Estilo Aeri / ytm-rs, Barra Inferior Unificada con Scrubber Táctil, Fondo Difuminado Real y Nuevo Sidebar
 
 Esta actualización **v0.2.4** renueva por completo la experiencia visual y de navegación de **Switube**, adoptando un diseño limpio y minimalista inspirado en **Aeri / ytm-rs**: elimina controles duplicados unificando el reproductor en el `MiniPlayer`, añade **scrubber táctil** (toque y arrastre), **fondo ambiental difuminado real** en *En reproducción*, **tipografía `Inter`**, nuevo **sidebar con iconos vectoriales y logo `Switube`**, navegación fluida con **Joy-Con** y contraste pulido tanto en modo mando como táctil.

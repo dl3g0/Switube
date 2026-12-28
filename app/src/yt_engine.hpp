@@ -99,7 +99,7 @@ class YtEngine {
 
   void notifyObservers();
   void playQueueIndex(size_t index);
-  void playQueueIndexInternal(size_t index, bool isRetry, uint32_t resumePosMs);
+  void playQueueIndexInternal(size_t index, bool isRetry, uint32_t resumePosMs, bool forceHls = false);
   void playbackThreadLoop();
   void loadFavorites();
   void saveFavorites();
@@ -131,6 +131,8 @@ class YtEngine {
   std::atomic<uint64_t> queueGen_{0};
   std::atomic<int> consecutiveResolveFails_{0};
   std::atomic<int> currentTrackRetries_{0};
+  std::atomic<bool> radioSeedInFlight_{false};
+  std::atomic<bool> pendingAdvanceAfterRadio_{false};
   std::chrono::steady_clock::time_point positionMeasuredAt_;
   void seedRadioForTrack(const std::string& seedVideoId, uint64_t expectedQueueGen);
 };

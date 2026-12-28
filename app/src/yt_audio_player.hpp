@@ -31,7 +31,11 @@ class YtAudioPlayer {
             uint64_t contentLength = 0,
             const std::string& userAgent = "",
             const std::string& origin = "",
-            uint32_t initialSeekMs = 0);
+            uint32_t initialSeekMs = 0,
+            const std::string& hlsManifestUrl = "",
+            const std::string& videoId = "",
+            bool forceHls = false,
+            const std::string& audioTrackId = "");
   void pause();
   void resume();
   void stop();
@@ -42,6 +46,7 @@ class YtAudioPlayer {
   bool isPaused() const { return isPaused_.load(); }
   uint32_t getPositionMs() const { return currentPositionMs_.load(); }
   uint32_t getDurationMs() const { return durationMs_.load(); }
+  bool consumeLastHttp403() { return lastFailureHttp403_.exchange(false); }
 
   void setCompletionCallback(std::function<void()> cb) {
     std::lock_guard<std::mutex> lock(controlMutex_);
@@ -65,6 +70,10 @@ class YtAudioPlayer {
     uint64_t contentLength = 0;
     std::string userAgent;
     std::string origin;
+    std::string hlsManifestUrl;
+    std::string videoId;
+    std::string audioTrackId;
+    bool forceHls = false;
     uint64_t generation = 0;
     std::shared_ptr<std::atomic<bool>> stopToken;
   };
@@ -85,6 +94,7 @@ class YtAudioPlayer {
   std::atomic<uint64_t> currentGeneration_{0};
   std::atomic<float> volume_{0.8f};
   std::atomic<int64_t> seekTargetMs_{-1};
+  std::atomic<bool> lastFailureHttp403_{false};
 
   std::shared_ptr<std::atomic<bool>> currentToken_;
   std::mutex controlMutex_;

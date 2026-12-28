@@ -32,7 +32,10 @@ class DownloadManager {
   bool isDownloaded(const std::string& videoId);
   bool isDownloading(const std::string& videoId);
   float getProgress(const std::string& videoId);
-  void updateProgress(const std::string& videoId, float fraction);
+  double getSpeedBytesPerSec(const std::string& videoId);
+  bool getActiveDownloadSummary(float& outFraction, double& outSpeedBps, size_t& outCount);
+  void updateProgress(const std::string& videoId, float fraction, double speedBps = -1.0);
+  static std::string formatSpeed(double bytesPerSec);
   std::string getDownloadedAudioPath(const std::string& videoId);
   std::string getDownloadedImagePath(const std::string& videoId);
 
@@ -56,6 +59,7 @@ class DownloadManager {
   void loadIndex();
   void saveIndex();
   void notifyObservers();
+  void clearActiveDownloadLocked(const std::string& videoId);
 
   std::string downloadsDir_ = "/config/Switube/downloads";
   std::string indexPath_ = "/config/Switube/downloads/downloads.json";
@@ -63,6 +67,7 @@ class DownloadManager {
   std::recursive_mutex mutex_;
   std::map<std::string, DownloadedSong> downloads_;
   std::map<std::string, float> activeProgress_;
+  std::map<std::string, double> activeSpeed_;
 
   std::mutex obsMutex_;
   size_t nextObserverId_ = 1;
