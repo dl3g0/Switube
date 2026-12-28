@@ -2283,7 +2283,7 @@ SettingsTab::SettingsTab() : alive(std::make_shared<std::atomic_bool>(true)) {
 
   // 4. Información y Créditos
   auto* infoBox = swui::makeStatePanel(
-      tr("settings.about_title"),
+      tr("settings.about_title", APP_VERSION),
       tr("settings.about_desc"),
       swui::surfaceRaised(),
       &infoTitleLabel,
@@ -2684,7 +2684,7 @@ void SettingsTab::updateLabels() {
     chipEn->setSelected(currentLang == switube::Language::English);
   }
 
-  if (infoTitleLabel) infoTitleLabel->setText(tr("settings.about_title"));
+  if (infoTitleLabel) infoTitleLabel->setText(tr("settings.about_title", APP_VERSION));
   if (infoDescLabel) infoDescLabel->setText(tr("settings.about_desc"));
 
   // Conservar el foco activamente en el chip de idioma actual solo si Ajustes tiene el foco
