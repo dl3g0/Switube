@@ -440,7 +440,19 @@ void YtEngine::playQueueIndexInternal(size_t startIndex, bool isRetry, uint32_t 
   // Lanzar resolución y arranque con stack de 512 KiB para TLS/mbedtls
   launchWorkerWithStack([this, trackId, requestGen, dur, resumePosMs, forceHls]() {
     AudioStreamUrl stream;
-    bool ok = client_.resolveAudioStream(trackId, stream);
+    bool ok = false;
+    bool reusedCache = false;
+    if (forceHls) {
+      std::lock_guard<std::recursive_mutex> lock(dataMutex_);
+      if (cachedStreamTrackId_ == trackId && !cachedStream_.hlsManifestUrl.empty()) {
+        stream = cachedStream_;
+        ok = true;
+        reusedCache = true;
+      }
+    }
+    if (!ok) {
+      ok = client_.resolveAudioStream(trackId, stream);
+    }
 
     if (requestGen != playRequestGen_.load()) {
       nxlog::pushf("playQueue: stale request discarded for '%s' (req %llu, current %llu)",
@@ -456,11 +468,18 @@ void YtEngine::playQueueIndexInternal(size_t startIndex, bool isRetry, uint32_t 
         if (effectiveDur > 0 && nowPlaying_.durationMs == 0) {
           nowPlaying_.durationMs = effectiveDur;
         }
+        if (!reusedCache) {
+          cachedStreamTrackId_ = trackId;
+          cachedStream_ = stream;
+        }
       }
       const bool useHls = forceHls && !stream.hlsManifestUrl.empty();
-      nxlog::pushf("Playback stream resolved for '%s' (%s, bitrate: %d, mode: %s)",
-                   trackId.c_str(), stream.codec.c_str(), stream.bitrate,
-                   useHls ? "HLS" : "DIRECT");
+      nxlog::pushf("Playback stream resolved for '%s' (%s, bitrate: %d, mode: %s%s)",
+                   trackId.c_str(),
+                   useHls ? "aac-hls" : stream.codec.c_str(),
+                   stream.bitrate,
+                   useHls ? "HLS" : "DIRECT",
+                   reusedCache ? ", cached" : "");
 
       YtAudioPlayer::getInstance().play(stream.url, effectiveDur, stream.contentLength,
                                       stream.userAgent, stream.origin, resumePosMs,

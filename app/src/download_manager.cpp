@@ -3,12 +3,16 @@
 #include <curl/curl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <chrono>
+#include <condition_variable>
 #include <fstream>
+#include <memory>
 #include <nlohmann/json.hpp>
 #include <borealis.hpp>
 
@@ -580,6 +584,14 @@ bool DownloadManager::startDownload(const YtTrack& track, std::function<void(boo
         }
         if (httpCode == 403) {
           sawHttp403 = true;
+          // If both Range header and &range= failed with HTTP 403 and we already have an HLS VOD
+          // manifest, skip slow IOS/ANDROID_VR rotations and retries and jump straight to HLS.
+          if (useRangeParam && !savedHlsManifestUrl.empty()) {
+            nxlog::pushf("DownloadManager: HTTP 403 with &range= at %zu/%llu, jumping straight to HLS fallback",
+                         audioData.size(), static_cast<unsigned long long>(totalContentLen));
+            downloadFailed = true;
+            break;
+          }
         }
 
         // Auto-re-resolve with next InnerTube client (VISIONOS -> IOS -> ANDROID_VR) on HTTP 403/404/410
@@ -640,8 +652,9 @@ bool DownloadManager::startDownload(const YtTrack& track, std::function<void(boo
         downloadFailed = true;
       }
 
-      // HLS fallback (Aeri pattern): when progressive googlevideo URLs get cut with HTTP 403 at 1 MiB,
-      // fetch VOD HLS itag 234 (AAC-LC) segments, strip leading ID3v2 headers, and save as pure ADTS .aac.
+      // HLS fallback (Aeri pattern): when progressive googlevideo URLs get cut with HTTP 403,
+      // fetch VOD HLS itag 234 (AAC-LC) segments in parallel (3 workers), strip leading ID3v2 headers,
+      // and save as pure ADTS .aac.
       if (downloadFailed && sawHttp403 && !savedHlsManifestUrl.empty()) {
         nxlog::pushf("DownloadManager: progressive download hit HTTP 403 for '%s', falling back to HLS itag 234...",
                      track.id.c_str());
@@ -649,93 +662,160 @@ bool DownloadManager::startDownload(const YtTrack& track, std::function<void(boo
         uint32_t hlsDurMs = 0;
         if (YtMusicClient::resolveHlsAudioSegments(savedHlsManifestUrl, savedHlsUa, segments, hlsDurMs, savedHlsTrackId) &&
             !segments.empty()) {
-          audioData.clear();
-          audioData.reserve(segments.size() * 96 * 1024);
-          std::vector<uint8_t> segBuf;
-          segBuf.reserve(160 * 1024);
-          DownloadWriteCtx segCtx;
-          segCtx.vec = &segBuf;
-          segCtx.mgr = nullptr;
-          bool hlsOk = true;
-          auto hlsSpeedTp = std::chrono::steady_clock::now();
-          auto hlsNotifyTp = hlsSpeedTp;
-          uint64_t lastSpeedBytes = 0;
-          double hlsBps = 0.0;
+          struct HlsBatchState {
+            std::vector<std::string> segments;
+            std::string ua;
+            std::vector<std::vector<uint8_t>> segData;
+            std::atomic<size_t> nextIdx{0};
+            std::atomic<size_t> completedSegs{0};
+            std::atomic<uint64_t> totalBytes{0};
+            std::atomic<bool> failed{false};
+            std::atomic<int> doneWorkers{0};
+            std::mutex mtx;
+            std::condition_variable cv;
+          };
 
-          for (size_t i = 0; i < segments.size(); ++i) {
-            bool segOk = false;
-            for (int attempt = 0; attempt < 4; ++attempt) {
-              curl_easy_reset(curl);
-              segBuf.clear();
-              segCtx.httpStatus = 0;
-              std::string uaHdr = "User-Agent: " + savedHlsUa;
-              struct curl_slist* headers = nullptr;
-              headers = curl_slist_append(headers, uaHdr.c_str());
+          const size_t totalSegs = segments.size();
+          const size_t workerCount = std::min<size_t>(3, totalSegs);
+          auto batch = std::make_shared<HlsBatchState>();
+          batch->segments = std::move(segments);
+          batch->ua = savedHlsUa;
+          batch->segData.resize(totalSegs);
 
-              curl_easy_setopt(curl, CURLOPT_URL, segments[i].c_str());
-              curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-              curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
-              curl_easy_setopt(curl, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
-              curl_easy_setopt(curl, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2);
-              curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 10000L);
-              curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 18000L);
-              curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1024L);
-              curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 8L);
-              curl_easy_setopt(curl, CURLOPT_TCP_NODELAY, 1L);
-              curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-              curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-              curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, CurlHeaderDownload);
-              curl_easy_setopt(curl, CURLOPT_HEADERDATA, &segCtx);
-              curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, CurlWriteDownload);
-              curl_easy_setopt(curl, CURLOPT_WRITEDATA, &segCtx);
-              curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
-              curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
-
-              CURLcode res = curl_easy_perform(curl);
-              long httpCode = 0;
-              curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpCode);
-              curl_slist_free_all(headers);
-
-              if (res == CURLE_OK && httpCode == 200 && !segBuf.empty()) {
-                size_t off = stripId3v2Header(segBuf.data(), segBuf.size());
-                if (off < segBuf.size()) {
-                  audioData.insert(audioData.end(), segBuf.begin() + static_cast<ptrdiff_t>(off), segBuf.end());
-                }
-                segOk = true;
-                break;
-              }
-              nxlog::pushf("DownloadManager: HLS seg %zu/%zu failed (curl=%d, HTTP=%ld, retry=%d/4)",
-                           i + 1, segments.size(), res, httpCode, attempt + 1);
-              std::this_thread::sleep_for(std::chrono::milliseconds(200 * (attempt + 1)));
-            }
-            if (!segOk) {
-              hlsOk = false;
+          int launched = 0;
+          for (size_t w = 0; w < workerCount; ++w) {
+            if (isAppShuttingDown()) {
+              batch->failed.store(true);
               break;
             }
-            auto now = std::chrono::steady_clock::now();
-            const double dt = std::chrono::duration<double>(now - hlsSpeedTp).count();
-            if (dt >= 0.25) {
-              const uint64_t curBytes = static_cast<uint64_t>(audioData.size());
-              const double instantBps = static_cast<double>(curBytes - lastSpeedBytes) / dt;
-              hlsBps = (hlsBps > 0.0) ? (hlsBps * 0.60 + instantBps * 0.40) : instantBps;
-              lastSpeedBytes = curBytes;
-              hlsSpeedTp = now;
-            }
-            if (now - hlsNotifyTp >= std::chrono::milliseconds(350) || i + 1 == segments.size()) {
-              hlsNotifyTp = now;
-              float frac = static_cast<float>(i + 1) / static_cast<float>(segments.size());
+            launched++;
+            launchWorkerWithStack([batch]() {
+              CURL* wCurl = curl_easy_init();
+              std::vector<uint8_t> segBuf;
+              segBuf.reserve(160 * 1024);
+              DownloadWriteCtx segCtx;
+              segCtx.vec = &segBuf;
+              segCtx.mgr = nullptr;
+
+              while (!batch->failed.load() && !isAppShuttingDown()) {
+                const size_t idx = batch->nextIdx.fetch_add(1);
+                if (idx >= batch->segments.size()) break;
+
+                bool segOk = false;
+                for (int attempt = 0; attempt < 4 && !batch->failed.load() && !isAppShuttingDown(); ++attempt) {
+                  if (!wCurl) {
+                    wCurl = curl_easy_init();
+                    if (!wCurl) break;
+                  } else {
+                    curl_easy_reset(wCurl);
+                  }
+                  segBuf.clear();
+                  segCtx.httpStatus = 0;
+                  std::string uaHdr = "User-Agent: " + batch->ua;
+                  struct curl_slist* headers = nullptr;
+                  headers = curl_slist_append(headers, uaHdr.c_str());
+
+                  curl_easy_setopt(wCurl, CURLOPT_URL, batch->segments[idx].c_str());
+                  curl_easy_setopt(wCurl, CURLOPT_HTTPHEADER, headers);
+                  curl_easy_setopt(wCurl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
+                  curl_easy_setopt(wCurl, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
+                  curl_easy_setopt(wCurl, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2);
+                  curl_easy_setopt(wCurl, CURLOPT_CONNECTTIMEOUT_MS, 10000L);
+                  curl_easy_setopt(wCurl, CURLOPT_TIMEOUT_MS, 18000L);
+                  curl_easy_setopt(wCurl, CURLOPT_LOW_SPEED_LIMIT, 1024L);
+                  curl_easy_setopt(wCurl, CURLOPT_LOW_SPEED_TIME, 8L);
+                  curl_easy_setopt(wCurl, CURLOPT_TCP_NODELAY, 1L);
+                  curl_easy_setopt(wCurl, CURLOPT_FOLLOWLOCATION, 1L);
+                  curl_easy_setopt(wCurl, CURLOPT_NOSIGNAL, 1L);
+                  curl_easy_setopt(wCurl, CURLOPT_HEADERFUNCTION, CurlHeaderDownload);
+                  curl_easy_setopt(wCurl, CURLOPT_HEADERDATA, &segCtx);
+                  curl_easy_setopt(wCurl, CURLOPT_WRITEFUNCTION, CurlWriteDownload);
+                  curl_easy_setopt(wCurl, CURLOPT_WRITEDATA, &segCtx);
+                  curl_easy_setopt(wCurl, CURLOPT_SSL_VERIFYPEER, 0L);
+                  curl_easy_setopt(wCurl, CURLOPT_SSL_VERIFYHOST, 0L);
+
+                  CURLcode res = curl_easy_perform(wCurl);
+                  long httpCode = 0;
+                  curl_easy_getinfo(wCurl, CURLINFO_RESPONSE_CODE, &httpCode);
+                  curl_slist_free_all(headers);
+
+                  if (res == CURLE_OK && httpCode == 200 && !segBuf.empty()) {
+                    size_t off = stripId3v2Header(segBuf.data(), segBuf.size());
+                    if (off < segBuf.size()) {
+                      batch->segData[idx].assign(segBuf.begin() + static_cast<ptrdiff_t>(off), segBuf.end());
+                      batch->totalBytes.fetch_add(static_cast<uint64_t>(batch->segData[idx].size()));
+                    }
+                    batch->completedSegs.fetch_add(1);
+                    segOk = true;
+                    break;
+                  }
+                  nxlog::pushf("DownloadManager: HLS seg %zu/%zu failed (curl=%d, HTTP=%ld, retry=%d/4)",
+                               idx + 1, batch->segments.size(), res, httpCode, attempt + 1);
+                  curl_easy_cleanup(wCurl);
+                  wCurl = nullptr;
+                  std::this_thread::sleep_for(std::chrono::milliseconds(200 * (attempt + 1)));
+                }
+                if (!segOk) {
+                  batch->failed.store(true);
+                  break;
+                }
+              }
+
+              if (wCurl) {
+                curl_easy_cleanup(wCurl);
+              }
+              {
+                std::lock_guard<std::mutex> lock(batch->mtx);
+                batch->doneWorkers.fetch_add(1);
+              }
+              batch->cv.notify_all();
+            }, 256 * 1024);
+          }
+
+          auto hlsSpeedTp = std::chrono::steady_clock::now();
+          uint64_t lastSpeedBytes = 0;
+          double hlsBps = 0.0;
+          {
+            std::unique_lock<std::mutex> lock(batch->mtx);
+            while (batch->doneWorkers.load() < launched && !isAppShuttingDown()) {
+              batch->cv.wait_for(lock, std::chrono::milliseconds(350));
+              auto now = std::chrono::steady_clock::now();
+              const double dt = std::chrono::duration<double>(now - hlsSpeedTp).count();
+              const uint64_t curBytes = batch->totalBytes.load();
+              if (dt >= 0.25) {
+                const double instantBps = static_cast<double>(curBytes - lastSpeedBytes) / dt;
+                hlsBps = (hlsBps > 0.0) ? (hlsBps * 0.60 + instantBps * 0.40) : instantBps;
+                lastSpeedBytes = curBytes;
+                hlsSpeedTp = now;
+              }
+              float frac = static_cast<float>(batch->completedSegs.load()) / static_cast<float>(totalSegs);
               if (frac > 0.99f) frac = 0.99f;
+              lock.unlock();
               updateProgress(track.id, frac, hlsBps);
+              lock.lock();
             }
           }
 
-          if (hlsOk && !audioData.empty()) {
-            downloadFailed = false;
-            ext = ".aac";
-            finalAudioPath = downloadsDir_ + "/" + track.id + ext;
-            if (hlsDurMs > 0) stream.approxDurationMs = hlsDurMs;
-            nxlog::pushf("DownloadManager: HLS fallback succeeded for '%s' (%zu segments, %zu bytes)",
-                         track.id.c_str(), segments.size(), audioData.size());
+          const bool hlsOk = !batch->failed.load() && !isAppShuttingDown() &&
+                             batch->doneWorkers.load() == launched &&
+                             batch->completedSegs.load() == totalSegs;
+          if (hlsOk) {
+            audioData.clear();
+            audioData.reserve(static_cast<size_t>(batch->totalBytes.load()) + 4096);
+            for (size_t i = 0; i < totalSegs; ++i) {
+              if (!batch->segData[i].empty()) {
+                audioData.insert(audioData.end(), batch->segData[i].begin(), batch->segData[i].end());
+                std::vector<uint8_t>().swap(batch->segData[i]);
+              }
+            }
+            if (!audioData.empty()) {
+              downloadFailed = false;
+              ext = ".aac";
+              finalAudioPath = downloadsDir_ + "/" + track.id + ext;
+              if (hlsDurMs > 0) stream.approxDurationMs = hlsDurMs;
+              nxlog::pushf("DownloadManager: HLS fallback succeeded for '%s' (%zu segments, %d workers, %zu bytes)",
+                           track.id.c_str(), totalSegs, launched, audioData.size());
+            }
           }
         }
       }

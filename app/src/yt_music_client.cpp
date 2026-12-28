@@ -479,11 +479,21 @@ void YtMusicClient::logout() {
 
 namespace {
 std::mutex gSharedVisitorMutex;
+std::mutex gVisitorFetchMutex;
 std::string gSharedVisitorData;
 } // namespace
 
 void YtMusicClient::ensureVisitorData() {
   if (!visitorData_.empty()) return;
+  {
+    std::lock_guard<std::mutex> lock(gSharedVisitorMutex);
+    if (!gSharedVisitorData.empty()) {
+      visitorData_ = gSharedVisitorData;
+      return;
+    }
+  }
+
+  std::lock_guard<std::mutex> fetchLock(gVisitorFetchMutex);
   {
     std::lock_guard<std::mutex> lock(gSharedVisitorMutex);
     if (!gSharedVisitorData.empty()) {

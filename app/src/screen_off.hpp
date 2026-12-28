@@ -44,7 +44,11 @@ class ScreenOffManager {
   AodSafetyTimeout getAodSafetyTimeout() const { return safetyTimeout_; }
   void setAodSafetyTimeout(AodSafetyTimeout timeout);
 
+  bool isKeepAwakeOnLyrics() const { return keepAwakeOnLyrics_; }
+  void setKeepAwakeOnLyrics(bool enabled);
+
   void notifyUserActivity();
+  void notifyLyricsVisibleFrame();
   void setIdleInhibited(bool inhibited);
   bool isIdleInhibited() const { return idleInhibited_; }
   void tickIdle();
@@ -63,6 +67,9 @@ class ScreenOffManager {
   bool active_ = false;
   brls::Activity* activeActivity_ = nullptr;
   bool idleInhibited_ = false;
+  bool keepAwakeOnLyrics_ = true;
+  bool hasLyricsVisibleFrame_ = false;
+  std::chrono::steady_clock::time_point lastLyricsVisibleFrame_{};
   std::chrono::steady_clock::time_point lastActivity_ = std::chrono::steady_clock::now();
 };
 

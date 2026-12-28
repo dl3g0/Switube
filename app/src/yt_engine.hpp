@@ -118,6 +118,8 @@ class YtEngine {
   std::vector<YtTrack> userPlaylists_;
   std::string likedContinuationToken_;
   std::string playlistsContinuationToken_;
+  std::string cachedStreamTrackId_;
+  AudioStreamUrl cachedStream_;
   std::atomic<bool> syncingLibrary_{false};
   std::atomic<bool> loadingMoreFavorites_{false};
   std::atomic<bool> loadingMorePlaylists_{false};

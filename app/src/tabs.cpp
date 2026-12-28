@@ -1552,6 +1552,7 @@ void NowPlayingTab::loadLyricsForTrack(const std::string& trackId,
                                        uint32_t durationMs) {
   lyricsTrackId = trackId;
   lyricsTimed = false;
+  lyricsHasContent = false;
   lyricsUserBrowsing = false;
   lyricsJustSeekedLine = false;
   lyricsNeedsAutoScroll = false;
@@ -1590,6 +1591,7 @@ void NowPlayingTab::loadLyricsForTrack(const std::string& trackId,
       lyricsRowLabels.clear();
       lyricsLines.clear();
       lyricsTimed = false;
+      lyricsHasContent = false;
       activeLyricIndex = -1;
 
       if (lyricsContent) {
@@ -1606,6 +1608,7 @@ void NowPlayingTab::loadLyricsForTrack(const std::string& trackId,
 
       if (timed) {
         lyricsTimed = true;
+        lyricsHasContent = true;
         lyricsLines = std::move(fetched);
         if (lyricsSourceLabel) lyricsSourceLabel->setText(tr("now_playing.lyrics_synced_badge"));
 
@@ -1643,6 +1646,7 @@ void NowPlayingTab::loadLyricsForTrack(const std::string& trackId,
         }
         lyricsNeedsAutoScroll = true;
       } else {
+        lyricsHasContent = true;
         if (lyricsSourceLabel) lyricsSourceLabel->setText(tr("now_playing.lyrics_plain_badge"));
         std::string combined;
         for (size_t i = 0; i < fetched.size(); ++i) {
@@ -1684,6 +1688,11 @@ void NowPlayingTab::draw(NVGcontext* vg, float x, float y, float width, float he
   // Actualización fluida y dinámica de la barra de progreso, tiempos y letras sincronizadas
   auto& engine = switube::YtEngine::getInstance();
   const auto now = engine.getNowPlaying();
+
+  if (lyricsMode && lyricsHasContent && !now.id.empty() && now.id == lyricsTrackId &&
+      engine.getState() == switube::PlaybackState::Playing) {
+    switube::ScreenOffManager::getInstance().notifyLyricsVisibleFrame();
+  }
 
   if (playPauseIcon) {
     playPauseIcon->setPlaying(engine.getState() == switube::PlaybackState::Playing);
@@ -2190,6 +2199,36 @@ SettingsTab::SettingsTab() : alive(std::make_shared<std::atomic_bool>(true)) {
   }
   screenCard->addView(safetyRow);
 
+  screenKeepLyricsLabel = swui::makeLabel(tr("settings.screen_keep_lyrics_label"), 15, swui::textPrimary(), true);
+  screenKeepLyricsLabel->setMarginBottom(10);
+  screenCard->addView(screenKeepLyricsLabel);
+
+  auto* keepLyricsRow = new brls::Box();
+  keepLyricsRow->setAxis(brls::Axis::ROW);
+  keepLyricsRow->setAlignItems(brls::AlignItems::CENTER);
+  keepLyricsRow->setMarginBottom(14);
+
+  const bool keepLyricsOpts[] = {true, false};
+  const char* keepLyricsKeys[] = {
+      "settings.screen_keep_lyrics_on",
+      "settings.screen_keep_lyrics_off",
+  };
+  for (size_t i = 0; i < 2; ++i) {
+    const bool val = keepLyricsOpts[i];
+    auto* chip = new swui::FilterChip(tr(keepLyricsKeys[i]), [this, val]() {
+      switube::ScreenOffManager::getInstance().setKeepAwakeOnLyrics(val);
+      if (screenKeepLyricsChips.size() >= 2) {
+        screenKeepLyricsChips[0]->setSelected(val);
+        screenKeepLyricsChips[1]->setSelected(!val);
+      }
+    });
+    chip->setSelected(screenMgr.isKeepAwakeOnLyrics() == val);
+    chip->setMarginRight(10);
+    keepLyricsRow->addView(chip);
+    screenKeepLyricsChips.push_back(chip);
+  }
+  screenCard->addView(keepLyricsRow);
+
   const bool isOled = (swplatform::getSwitchModel() == swplatform::SwitchModel::Oled);
   screenModelHintLabel = swui::makeLabel(
       tr(isOled ? "settings.screen_hint_oled" : "settings.screen_hint_lcd"),
@@ -2630,6 +2669,7 @@ void SettingsTab::updateLabels() {
   if (screenTimeoutLabel) screenTimeoutLabel->setText(tr("settings.screen_timeout_label"));
   if (screenStyleLabel) screenStyleLabel->setText(tr("settings.screen_style_label"));
   if (screenSafetyLabel) screenSafetyLabel->setText(tr("settings.screen_safety_label"));
+  if (screenKeepLyricsLabel) screenKeepLyricsLabel->setText(tr("settings.screen_keep_lyrics_label"));
   if (screenModelHintLabel) {
     const bool isOled = (swplatform::getSwitchModel() == swplatform::SwitchModel::Oled);
     screenModelHintLabel->setText(tr(isOled ? "settings.screen_hint_oled" : "settings.screen_hint_lcd"));
@@ -2651,6 +2691,10 @@ void SettingsTab::updateLabels() {
   };
   for (size_t i = 0; i < screenSafetyChips.size() && i < 4; ++i) {
     screenSafetyChips[i]->setText(tr(safetyKeys[i]));
+  }
+  const char* keepLyricsKeys[] = {"settings.screen_keep_lyrics_on", "settings.screen_keep_lyrics_off"};
+  for (size_t i = 0; i < screenKeepLyricsChips.size() && i < 2; ++i) {
+    screenKeepLyricsChips[i]->setText(tr(keepLyricsKeys[i]));
   }
 
   if (updateHeader) {

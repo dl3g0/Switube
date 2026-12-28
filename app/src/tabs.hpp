@@ -205,6 +205,7 @@ class NowPlayingTab : public brls::Box {
 
   bool lyricsMode = false;
   bool lyricsTimed = false;
+  bool lyricsHasContent = false;
   bool lyricsUserBrowsing = false;
   bool lyricsJustSeekedLine = false;
   bool lyricsNeedsAutoScroll = false;
@@ -260,10 +261,12 @@ class SettingsTab : public brls::Box {
   brls::Label* screenTimeoutLabel = nullptr;
   brls::Label* screenStyleLabel = nullptr;
   brls::Label* screenSafetyLabel = nullptr;
+  brls::Label* screenKeepLyricsLabel = nullptr;
   brls::Label* screenModelHintLabel = nullptr;
   std::vector<swui::FilterChip*> screenTimeoutChips;
   std::vector<swui::FilterChip*> screenStyleChips;
   std::vector<swui::FilterChip*> screenSafetyChips;
+  std::vector<swui::FilterChip*> screenKeepLyricsChips;
 
   brls::Header* updateHeader = nullptr;
   brls::Label* updateDescLabel = nullptr;

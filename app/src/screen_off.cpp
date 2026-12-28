@@ -514,15 +514,16 @@ void ScreenOffManager::loadConfig() {
       } else {
         safetyTimeout_ = AodSafetyTimeout::Min15;
       }
-      nxlog::pushf("ScreenOffManager: loaded config from %s (timeout=%ds, style=%d, safety=%ds)",
+      keepAwakeOnLyrics_ = j.value("keepAwakeLyrics", true);
+      nxlog::pushf("ScreenOffManager: loaded config from %s (timeout=%ds, style=%d, safety=%ds, keepLyrics=%d)",
                    path, static_cast<int>(timeout_), static_cast<int>(style_),
-                   static_cast<int>(safetyTimeout_));
+                   static_cast<int>(safetyTimeout_), keepAwakeOnLyrics_ ? 1 : 0);
       return;
     } catch (...) {}
   }
-  nxlog::pushf("ScreenOffManager: using defaults (timeout=%ds, style=%d, safety=%ds)",
+  nxlog::pushf("ScreenOffManager: using defaults (timeout=%ds, style=%d, safety=%ds, keepLyrics=%d)",
                static_cast<int>(timeout_), static_cast<int>(style_),
-               static_cast<int>(safetyTimeout_));
+               static_cast<int>(safetyTimeout_), keepAwakeOnLyrics_ ? 1 : 0);
 }
 
 void ScreenOffManager::saveConfig() {
@@ -541,6 +542,7 @@ void ScreenOffManager::saveConfig() {
     j["timeoutSec"] = static_cast<int>(timeout_);
     j["style"] = static_cast<int>(style_);
     j["aodSafetySec"] = static_cast<int>(safetyTimeout_);
+    j["keepAwakeLyrics"] = keepAwakeOnLyrics_;
     const std::string payload = j.dump(2);
     for (const char* savePath : kSavePaths) {
       std::ofstream f(savePath, std::ios::trunc);
@@ -576,8 +578,20 @@ void ScreenOffManager::setAodSafetyTimeout(AodSafetyTimeout timeout) {
   saveConfig();
 }
 
+void ScreenOffManager::setKeepAwakeOnLyrics(bool enabled) {
+  keepAwakeOnLyrics_ = enabled;
+  lastActivity_ = std::chrono::steady_clock::now();
+  nxlog::pushf("ScreenOffManager: keepAwakeOnLyrics set to %d", enabled ? 1 : 0);
+  saveConfig();
+}
+
 void ScreenOffManager::notifyUserActivity() {
   lastActivity_ = std::chrono::steady_clock::now();
+}
+
+void ScreenOffManager::notifyLyricsVisibleFrame() {
+  lastLyricsVisibleFrame_ = std::chrono::steady_clock::now();
+  hasLyricsVisibleFrame_ = true;
 }
 
 void ScreenOffManager::setIdleInhibited(bool inhibited) {
@@ -598,8 +612,12 @@ void ScreenOffManager::tickIdle() {
   }
 
   if (active_) return;
-  if (idleInhibited_) {
-    lastActivity_ = std::chrono::steady_clock::now();
+  const auto now = std::chrono::steady_clock::now();
+  const bool lyricsVisibleNow =
+      keepAwakeOnLyrics_ && hasLyricsVisibleFrame_ &&
+      (now - lastLyricsVisibleFrame_ < std::chrono::milliseconds(500));
+  if (idleInhibited_ || lyricsVisibleNow) {
+    lastActivity_ = now;
     return;
   }
   int tSec = static_cast<int>(timeout_);
@@ -610,12 +628,12 @@ void ScreenOffManager::tickIdle() {
     return;
   }
   if (st != PlaybackState::Playing) {
-    lastActivity_ = std::chrono::steady_clock::now();
+    lastActivity_ = now;
     return;
   }
 
   auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
-      std::chrono::steady_clock::now() - lastActivity_).count();
+      now - lastActivity_).count();
   if (elapsed >= tSec) {
     nxlog::pushf("ScreenOffManager: idle timeout %lds reached (target=%ds)",
                  static_cast<long>(elapsed), tSec);

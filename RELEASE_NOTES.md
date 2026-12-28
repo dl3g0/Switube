@@ -1,3 +1,23 @@
+# 🚀 Switube v0.2.6 — Optimización de Fallback HLS Paralelo y Mantener Pantalla Encendida con Letras
+
+Esta actualización **v0.2.6** restaura la protección para **leer letras sin que se apague la pantalla** (con opción configurable en *Ajustes → Pantalla y Batería*), optimiza el **fallback HLS (`itag 234`)** con descarga paralela y salto directo ante `HTTP 403`, y reduce peticiones redundantes al iniciar la reproducción.
+
+---
+
+## ✨ Novedades de la Versión 0.2.6
+
+### 🎤 Pantalla Encendida al Leer Letras (`ScreenOffManager` + `NowPlayingTab` + `Ajustes`)
+- **Keep-awake automático en *En reproducción*:** Heartbeat desde `NowPlayingTab::draw()` hacia `ScreenOffManager::notifyLyricsVisibleFrame()` mientras hay letra visible (sincronizada o plana) y la pista está reproduciéndose; al cambiar a otra pestaña, pausar o reproducir una pista sin letra, el temporizador automático vuelve a correr con normalidad.
+- **Nuevo toggle en *Ajustes → Pantalla y Batería*:** *«Mantener pantalla encendida con letras»* (`Activado` / `Desactivado`, con `i18n` ES/EN), persistido en `/config/Switube/screen_settings.json` como `keepAwakeLyrics` (por defecto `true`). El botón manual de la luna (AOD) en el `MiniPlayer` sigue disponible en todo momento.
+
+### ⚡ Optimizaciones de Streaming y Descargas HLS
+- **Salto directo a HLS en `HTTP 403` (`DownloadManager`):** Si tanto `Range:` como `&range=` reciben `HTTP 403` y ya existe `hlsManifestUrl`, salta directo al fallback HLS sin esperar rotaciones innecesarias a `IOS`/`ANDROID_VR` ni 5 reintentos (`~6–8 s` menos en descargas con corte).
+- **Descarga paralela de segmentos HLS (3 workers):** Usa `launchWorkerWithStack(..., 256 KiB)` con `CURL*` Keep-Alive por worker, respeto a `isAppShuttingDown()`, actualización EMA de velocidad/progreso cada `350 ms` y ensamblado ordenado en `.aac`.
+- **Reutilización de `hlsManifestUrl` (`YtEngine`):** Cachea `cachedStream_` para evitar un segundo `POST /player` al pasar a HLS (`~0.5 s` menos) y corrige el log a `aac-hls` en modo HLS.
+- **Caché sincronizada de `visitorData` (`YtMusicClient`):** Añade `gVisitorFetchMutex` en `ensureVisitorData()` para evitar dos peticiones simultáneas a `sw.js_data` en el arranque.
+
+---
+
 # 🚀 Switube v0.2.5 — Descargas Rápidas con Velocidad en Vivo, Siguiente en Radio para Sencillos y Respaldo `&range=` / HLS
 
 Esta actualización **v0.2.5** acelera drásticamente las descargas offline (con indicador de velocidad y progreso en vivo), corrige el comportamiento de **Siguiente** al reproducir canciones individuales con radio automática, comparte la caché de `visitorData` entre módulos y añade respaldo automático **`&range=a-b`** y **HLS (`itag 234` AAC-LC)** inspirado en **Aeri** ante cortes `HTTP 403` en `1 MiB`.
