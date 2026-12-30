@@ -72,17 +72,21 @@ Switube está compuesto por dos módulos diseñados para funcionar tanto de form
 
 ## 📸 Galería
 
-| Inicio | Reproduciendo con MiniPlayer |
+| Inicio y MiniPlayer Unificado | Búsqueda con Filtros |
 | :---: | :---: |
-| ![Inicio](https://raw.githubusercontent.com/dl3g0/Switube/main/docs/screenshots/01-home.jpg) | ![Inicio reproduciendo](https://raw.githubusercontent.com/dl3g0/Switube/main/docs/screenshots/02-home-playing.jpg) |
+| ![Inicio y MiniPlayer](https://raw.githubusercontent.com/dl3g0/Switube/main/docs/screenshots/02-home-playing.jpg) | ![Búsqueda](https://raw.githubusercontent.com/dl3g0/Switube/main/docs/screenshots/12-search.jpg) |
 
-| En Reproducción | Biblioteca Sincronizada |
+| En Reproducción (Letras y Blur) | Modo AOD (OLED + Macro-Shift) |
 | :---: | :---: |
-| ![En reproducción](https://raw.githubusercontent.com/dl3g0/Switube/main/docs/screenshots/03-now-playing.jpg) | ![Biblioteca](https://raw.githubusercontent.com/dl3g0/Switube/main/docs/screenshots/05-library.jpg) |
+| ![En reproducción](https://raw.githubusercontent.com/dl3g0/Switube/main/docs/screenshots/03-now-playing.jpg) | ![Modo AOD](https://raw.githubusercontent.com/dl3g0/Switube/main/docs/screenshots/11-aod.jpg) |
 
-| Descargas Offline | Ajustes (Cuenta, Idioma y Updates) |
+| Biblioteca Sincronizada | Descargas Offline |
 | :---: | :---: |
-| ![Descargas](https://raw.githubusercontent.com/dl3g0/Switube/main/docs/screenshots/04-downloads.jpg) | ![Ajustes](https://raw.githubusercontent.com/dl3g0/Switube/main/docs/screenshots/06-settings.jpg) |
+| ![Biblioteca](https://raw.githubusercontent.com/dl3g0/Switube/main/docs/screenshots/05-library.jpg) | ![Descargas](https://raw.githubusercontent.com/dl3g0/Switube/main/docs/screenshots/04-downloads.jpg) |
+
+| Ajustes (Cuenta e Idioma) | Pantalla y Batería + Actualizaciones |
+| :---: | :---: |
+| ![Ajustes](https://raw.githubusercontent.com/dl3g0/Switube/main/docs/screenshots/06-settings.jpg) | ![Pantalla y Actualizaciones](https://raw.githubusercontent.com/dl3g0/Switube/main/docs/screenshots/13-settings-updates.jpg) |
 
 | Menú Ultrahand | Overlay en Segundo Plano |
 | :---: | :---: |
